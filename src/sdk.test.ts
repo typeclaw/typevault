@@ -163,3 +163,88 @@ console.log(JSON.stringify(await admin.list()))`,
     expect((await client.get(n('stripe'))).fields).toEqual({ key: { type: 'secret' as const, value: 'sk_live_x' } })
   })
 })
+
+describe('sdk audit by label', () => {
+  it('tells apart reads through grants with different labels, values never included', async () => {
+    // given two agents, each reading through its own labelled grant
+    const admin = createAdmin(at(root))
+    const a = await createClient({ grant: await admin.grant({ tiers: ['trusted'], label: 'agent:a' }), ...at(root) })
+    const b = await createClient({ grant: await admin.grant({ tiers: ['member'], label: 'agent:b' }), ...at(root) })
+    await a.get(n('stripe'), 'charge a card')
+    await b.get(n('openai'), 'summarize')
+    await a.get(n('openai'))
+
+    // when the owner asks for agent:a's reads
+    const reads = await admin.audit({ label: 'agent:a' })
+
+    // then only agent:a's reads come back, as metadata
+    expect(reads.map(({ entries, reason }) => ({ entries, reason }))).toEqual([
+      { entries: ['stripe'], reason: 'charge a card' },
+      { entries: ['openai'], reason: undefined },
+    ])
+    expect(reads.every((read) => Object.keys(read).every((key) => ['at', 'entries', 'reason'].includes(key)))).toBe(
+      true,
+    )
+    expect(JSON.stringify(reads)).not.toMatch(/sk_live_x|sk-test-openai/)
+    expect((await admin.audit({ label: 'agent:b' })).map((read) => read.entries)).toEqual([['openai']])
+  })
+
+  it('answers an empty list for an unknown label', async () => {
+    expect(await createAdmin(at(root)).audit({ label: 'agent:nobody' })).toEqual([])
+  })
+
+  it('refuses a missing label instead of reading every label', async () => {
+    const admin = createAdmin(at(root))
+    const client = await createClient({
+      grant: await admin.grant({ tiers: ['member'], label: 'agent:x' }),
+      ...at(root),
+    })
+    await client.get(n('openai'))
+    const unlabelled = JSON.parse('{}')
+    await expect(admin.audit(unlabelled)).rejects.toMatchObject({ code: 'invalid' })
+    await expect(admin.audit({ label: '' })).rejects.toMatchObject({ code: 'invalid' })
+  })
+
+  it('keeps the history across a revoked grant and a new one with the same label', async () => {
+    // given a read through a grant that is then revoked and issued again under the same label
+    const admin = createAdmin(at(root))
+    const first = await createClient({ grant: await admin.grant({ tiers: ['member'], label: 'agent:r' }), ...at(root) })
+    await first.get(n('openai'), 'before')
+    await admin.revoke({ label: 'agent:r' })
+    const second = await createClient({
+      grant: await admin.grant({ tiers: ['trusted'], label: 'agent:r' }),
+      ...at(root),
+    })
+    await second.get(n('stripe'), 'after')
+
+    // then both reads come back, in order
+    expect((await admin.audit({ label: 'agent:r' })).map(({ entries, reason }) => ({ entries, reason }))).toEqual([
+      { entries: ['openai'], reason: 'before' },
+      { entries: ['stripe'], reason: 'after' },
+    ])
+  })
+
+  it('keeps reads at or after since', async () => {
+    const admin = createAdmin(at(root))
+    const client = await createClient({
+      grant: await admin.grant({ tiers: ['member'], label: 'agent:c' }),
+      ...at(root),
+    })
+    await client.get(n('openai'), 'once')
+    expect(await admin.audit({ label: 'agent:c', since: '2000-01-01T00:00:00Z' })).toHaveLength(1)
+    expect(await admin.audit({ label: 'agent:c', since: '2999-01-01T00:00:00Z' })).toEqual([])
+  })
+
+  it('keeps a read at exactly since and drops it for a cutoff a fraction of a millisecond later', async () => {
+    const admin = createAdmin(at(root))
+    const client = await createClient({
+      grant: await admin.grant({ tiers: ['member'], label: 'agent:t' }),
+      ...at(root),
+    })
+    await client.get(n('openai'))
+    const [read] = await admin.audit({ label: 'agent:t' })
+    if (read === undefined) throw new Error('the read was not audited')
+    expect(await admin.audit({ label: 'agent:t', since: read.at })).toHaveLength(1)
+    expect(await admin.audit({ label: 'agent:t', since: read.at.replace('Z', '001Z') })).toEqual([])
+  })
+})
