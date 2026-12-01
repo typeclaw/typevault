@@ -72,6 +72,20 @@ can read back for `redact`. A secret field needs at least 4 characters, since re
 typevault request deploy-otp --ephemeral --reason "confirm the deploy" -- ./confirm.sh
 ```
 
+A `sudo` password fits this: it never sits in the vault for an agent to reuse. Submitting it hands the password once to
+the agent and the command it chose, not approval of one sudo operation: the page shows the agent's reason, which nothing
+binds to that command. So share it only with an agent you trust, have the agent name the exact command in `--reason`,
+and run the command yourself when you'd rather not share the password. Use it only for a command known to ask for a
+password; when that's unknown, run the command yourself. The single quotes keep the value out of the command text, `env -u`
+keeps it out of sudo's environment, and `sudo -k -S` reads it from stdin and ignores cached credentials:
+
+```sh
+typevault request sudo-password --ephemeral --reason "run: sudo apt-get install -y build-essential" -- \
+  sh -c 'printf "%s\n" "$SUDO_PASSWORD" | env -u SUDO_PASSWORD sudo -k -S -p "" apt-get install -y build-essential'
+```
+
+Asking again before the next `sudo` is up to the agent: a sudo timestamp or a passwordless sudoers rule still applies.
+
 ## SDK options
 
 `createClient` takes `grant` (default `TYPEVAULT_GRANT`), `dir` and `env`; `dir` (default `TYPEVAULT_DIR`) selects the
