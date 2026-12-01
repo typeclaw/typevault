@@ -118,6 +118,20 @@ The value goes once into the command's env, named like `run` would name it (`DEP
 default field's), and the command's output is redacted. Nothing is written to the vault, so you can't read it again,
 and later `redact` or `scrub` calls don't know the value: keep it inside that command.
 
+When a command is known to ask for a `sudo` password, ask the user for it this way each time; never store it as an
+entry. If you can't tell whether it asks, don't request or pipe one: ask the user to run the command themselves. Submitting hands the password to you and the
+command after `--`; the page shows your reason, which nothing binds to that command. So put the exact command in
+`--reason`, and offer to let the user run it themselves instead. The single quotes keep the value out of the command
+text, `env -u` keeps it out of sudo's environment, and `sudo -k -S` reads it from stdin and ignores cached credentials:
+
+```sh
+typevault request sudo-password --ephemeral --reason "run: sudo apt-get install -y build-essential" -- \
+  sh -c 'printf "%s\n" "$SUDO_PASSWORD" | env -u SUDO_PASSWORD sudo -k -S -p "" apt-get install -y build-essential'
+```
+
+A new request for each `sudo` is your rule to keep, not something sudo enforces: a sudo timestamp or a passwordless
+sudoers rule still applies.
+
 ## Import (owner)
 
 Run these only when the user asks; they open the owner's key, so a person types their password.
