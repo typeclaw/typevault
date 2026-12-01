@@ -2,8 +2,11 @@ import { expect, it } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { z } from 'zod'
+
 import { seal } from '../core/crypto'
 import { utf8 } from '../core/encoding'
+import { callDaemon } from '../daemon/client'
 import {
   actor,
   CLI,
@@ -16,6 +19,7 @@ import {
   project,
   SCENARIO_MS,
   publicKeyIn,
+  runDir,
   unlockedVault,
   withPassword,
 } from './scenarios.harness'
@@ -209,23 +213,30 @@ async function ephemeralRequest(agent: Record<string, string>, value: string) {
     if (chunk.done) break
     stdout += decoder.decode(chunk.value, { stream: true })
   }
-  const url = /link to the human: (\S+)/.exec(stdout)?.[1] ?? ''
+  const posted = await submitSecret(/link to the human: (\S+)/.exec(stdout)?.[1] ?? '', 'resend', {
+    $default: { type: 'secret', value },
+  })
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) stdout += decoder.decode(chunk.value)
+  const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
+  return { posted, code, stdout, stderr }
+}
+
+/** Fills a request's page with `fields` for `name` as the human would, and returns the page's answer status. */
+async function submitSecret(url: string, name: string, fields: Record<string, unknown>): Promise<number> {
   const page = await (await fetch(url)).text()
   const view = JSON.parse(/<script type="application\/json" id="tv-data">(.*?)<\/script>/s.exec(page)?.[1] ?? '{}')
   const now = new Date().toISOString()
   const payload = {
     v: 1,
-    name: 'resend',
-    fields: { $default: { type: 'secret', value } },
+    name,
+    fields,
     tags: [],
     created: now,
     rotated: now,
   }
   const body = new Uint8Array(await seal(view.recipients, utf8(JSON.stringify(payload))))
   const posted = await fetch(url, { method: 'POST', body, headers: { 'content-type': 'application/octet-stream' } })
-  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) stdout += decoder.decode(chunk.value)
-  const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
-  return { posted: posted.status, code, stdout, stderr }
+  return posted.status
 }
 
 it(
@@ -272,6 +283,93 @@ it(
     expect({ posted: run.posted, code: run.code }).toEqual({ posted: 403, code: 1 })
     expect(run.stdout).not.toContain('key=')
     expect(run.stderr).toContain('at least 4 characters')
+  },
+  SCENARIO_MS,
+)
+
+const Opened = z.object({ id: z.string(), url: z.string() })
+
+/** Opens a request straight through the daemon with the agent's grant, as an app serving the page from its own tunnel does. */
+const openThroughDaemon = (grant: string, route: string, body: Record<string, string>) =>
+  callDaemon(join(runDir('alice'), 'agent.sock'), route, { reason: 'send mail', ...body }, Opened, { token: grant })
+
+it(
+  'request --id waits for a pending request another client opened and hands its value to the command',
+  async () => {
+    // given an ephemeral request the agent's grant opened through the daemon, not yet submitted
+    const alice = await unlockedVault()
+    const grant = await issueGrant(alice)
+    const agent = { ...alice, TYPEVAULT_GRANT: grant }
+    await ok(agent, ['whoami'])
+    const opened = await openThroughDaemon(grant, '/v1/request/ephemeral', { name: 'resend' })
+    const printKey = 'console.log("key=" + process.env.MAIL_KEY)'
+    const take = ['request', 'resend', '--id', opened.id, '--ephemeral', '--env', 'MAIL_KEY', '--']
+    const proc = Bun.spawn([process.execPath, CLI, ...take, process.execPath, '-e', printKey], {
+      cwd: project,
+      env: agent,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const reader = proc.stderr.getReader()
+    const decoder = new TextDecoder()
+    let stderr = ''
+    while (!stderr.includes('waiting for request')) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      stderr += decoder.decode(chunk.value, { stream: true })
+    }
+
+    // when the human submits the page while the agent waits
+    expect(await submitSecret(opened.url, 'resend', { $default: { type: 'secret', value: 're_live_by_id' } })).toBe(204)
+
+    // then the command got the value, redacted, and nobody can take it again
+    const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+    expect({ code, stdout }).toEqual({ code: 0, stdout: 'key=[redacted]\n' })
+    expect(await fails(agent, [...take, 'true'])).toContain('already taken')
+    expect(await fails(agent, ['request', 'resend'])).toContain('--reason')
+  },
+  SCENARIO_MS,
+)
+
+it(
+  "request --id checks the name and the opener's preset before it takes a value",
+  async () => {
+    // given an ephemeral password request for git, whose GIT_* variables run never sets, already submitted
+    const alice = await unlockedVault()
+    const grant = await issueGrant(alice)
+    const agent = { ...alice, TYPEVAULT_GRANT: grant }
+    await ok(agent, ['whoami'])
+    const opened = await openThroughDaemon(grant, '/v1/request/ephemeral', { name: 'git', preset: 'password' })
+    const password = { password: { type: 'secret', value: 'hunter2-by-id' } }
+    expect(await submitSecret(opened.url, 'git', password)).toBe(204)
+
+    // when the agent joins it with the wrong name, without --ephemeral, or for variables run never sets
+    const join_ = ['request', 'git', '--id', opened.id]
+    expect(await fails(agent, ['request', 'gitlab', '--id', opened.id, '--ephemeral', '--', 'true'])).toContain(
+      'not gitlab',
+    )
+    expect(await fails(agent, join_)).toContain('--ephemeral')
+    expect(await fails(agent, [...join_, '--ephemeral', '--', 'true'])).toContain('run never sets')
+
+    // then the value is still held for its grant
+    const held = await callDaemon(
+      join(runDir('alice'), 'agent.sock'),
+      '/v1/request/take',
+      { id: opened.id },
+      z.unknown(),
+      {
+        token: grant,
+      },
+    )
+    expect(JSON.stringify(held)).toContain('hunter2-by-id')
+
+    // and a stored request joined with the wrong name is refused, with the right one reported
+    const stored = await openThroughDaemon(grant, '/v1/request', { name: 'resend' })
+    expect(await submitSecret(stored.url, 'resend', { $default: { type: 'secret', value: 're_stored_by_id' } })).toBe(
+      204,
+    )
+    expect(await fails(agent, ['request', 'gitlab', '--id', stored.id])).toContain('not gitlab')
+    expect((await ok(agent, ['request', 'resend', '--id', stored.id])).stdout).toBe('stored as resend\n')
   },
   SCENARIO_MS,
 )

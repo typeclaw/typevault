@@ -504,7 +504,7 @@ describe('ephemeral secret prompt', () => {
 
     // then it got the value once, the vault holds nothing new, nothing reads it back, and the trail records the delivery
     expect((await posting).status).toBe(204)
-    expect(done).toEqual({ ready: 'resend' })
+    expect(done).toEqual({ ready: 'resend', preset: 'api_key' })
     expect(taken).toEqual({ name: 'resend', fields: { $default: { type: 'secret', value: 're_ephemeral_1' } } })
     await expect(access.call('/v1/request/take', { id: opened.id }, Taken)).rejects.toMatchObject({ code: 'not_found' })
     expect(await (await Vault.open(layout, [owner], {})).find(n('resend'))).toBeUndefined()
