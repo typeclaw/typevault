@@ -15,6 +15,8 @@ import { Vault } from './core/vault'
 
 export type { Access, EntrySummary, EntryValue, SetInput } from './access/types'
 export { type ErrorCode, TypeVaultError } from './core/errors'
+export { type EntryName, parseEntryName } from './core/naming'
+export type { MemberKind } from './core/state'
 
 /** A machine member: no password, its key held by whoever runs it. */
 export type MachineIdentity = {

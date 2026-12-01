@@ -2,6 +2,9 @@ import { z } from 'zod'
 
 import { adminCall, type Env } from './cli/context'
 
+export type { Env } from './cli/context'
+export { type ErrorCode, TypeVaultError } from './core/errors'
+
 export const IssuedSchema = z.object({ token: z.string() })
 export const GrantInfoSchema = z.object({
   id: z.string(),

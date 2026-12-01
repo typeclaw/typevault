@@ -3,6 +3,7 @@ import { type Env, resolveAccess } from './cli/context'
 import { TypeVaultError } from './core/errors'
 
 export type { Access, EntrySummary, EntryValue, SetInput } from './access/types'
+export type { Env } from './cli/context'
 export { type ErrorCode, TypeVaultError } from './core/errors'
 export {
   type EntryName,
