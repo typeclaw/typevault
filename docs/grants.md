@@ -86,6 +86,14 @@ typevault request sudo-password --ephemeral --reason "run: sudo apt-get install 
 
 Asking again before the next `sudo` is up to the agent: a sudo timestamp or a passwordless sudoers rule still applies.
 
+An app can also open the page itself, through the daemon's `/v1/request` or `/v1/request/ephemeral` route with the
+agent's grant (to serve the link from its own tunnel, say), and hand the returned id to the agent. `--id` waits for that
+request rather than opening a new one. Waiting and taking need the same grant, so the value still goes only to it:
+
+```sh
+typevault request deploy-otp --id "$REQUEST_ID" --ephemeral -- ./confirm.sh
+```
+
 ## SDK options
 
 `createClient` takes `grant` (default `TYPEVAULT_GRANT`), `dir` and `env`; `dir` (default `TYPEVAULT_DIR`) selects the

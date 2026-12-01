@@ -195,7 +195,10 @@ export const scrub = defineCommand({
 })
 
 const RequestResponse = z.object({ id: z.string(), url: z.string(), code: z.string(), expiresAt: z.number() })
-const RequestDone = z.union([z.object({ stored: z.string() }), z.object({ ready: z.string() })])
+const RequestDone = z.union([
+  z.object({ stored: z.string() }),
+  z.object({ ready: z.string(), preset: z.string().optional() }),
+])
 const REQUEST_POLL_MS = 30_000
 
 type RequestWaitAccess = {
@@ -256,13 +259,37 @@ export async function takeEphemeral(
   }
 }
 
+async function openRequest(
+  access: RequestWaitAccess,
+  ephemeral: boolean,
+  body: { name: string; preset: string | undefined; reason: string | undefined; tier?: string },
+): Promise<RequestWait> {
+  const opened = await access
+    .call(ephemeral ? '/v1/request/ephemeral' : '/v1/request', body, RequestResponse)
+    .catch((error: unknown) => {
+      if (ephemeral && error instanceof TypeVaultError && error.message === 'no such route') {
+        throw new TypeVaultError(
+          'unavailable',
+          'the running daemon predates --ephemeral: restart it (typevault lock, then unlock)',
+        )
+      }
+      throw error
+    })
+  print(`Send this link to the human: ${opened.url}\nMatch code: ${opened.code} (post it in the chat too)`)
+  return opened
+}
+
 export const request = defineCommand({
   meta: { name: 'request', description: 'Ask a human for a secret through a one-time web page (live grants)' },
   args: {
     name: { type: 'positional', description: ENTRY_NAME_SYNTAX, required: true },
     preset: { type: 'string', description: 'Optional field preset' },
     tier: { type: 'string', description: "Tier (defaults to your grant's tier)" },
-    reason: { type: 'string', required: true, description: 'Shown to the human' },
+    reason: { type: 'string', description: 'Shown to the human (required unless --id)' },
+    id: {
+      type: 'string',
+      description: 'Wait for a request this grant already opened through the daemon API instead of opening one',
+    },
     ephemeral: {
       type: 'boolean',
       description: 'Never store it: hand it once to the command after -- (in its env, output redacted)',
@@ -281,31 +308,42 @@ export const request = defineCommand({
         'usage: typevault request <name> --ephemeral --reason <why> [--env NAME] -- <command> [args...]',
       )
     }
+    if (args.id === undefined && (args.reason === undefined || args.reason === ''))
+      throw new TypeVaultError('invalid', 'request needs --reason')
+    if (args.id !== undefined && (args.preset !== undefined || args.tier !== undefined))
+      throw new TypeVaultError('invalid', '--preset and --tier are chosen by whoever opened the request, not with --id')
+    const name = parseEntryName(args.name)
     // Checked before the human types anything: a value that can't be delivered as asked would be wasted.
-    if (ephemeral) checkVariables(parseEntryName(args.name), args.preset, args.env)
+    if (ephemeral && args.id === undefined) checkVariables(name, args.preset, args.env)
     const resolved = await resolveAccess(process.env)
     if (resolved.kind !== 'live')
       throw new TypeVaultError('unavailable', 'request needs a live grant (the daemon hosts the page)')
-    const body = {
-      name: args.name,
-      preset: args.preset,
-      reason: args.reason,
-      ...(args.tier === undefined ? {} : { tier: args.tier }),
-    }
-    const opened = await resolved.access
-      .call(ephemeral ? '/v1/request/ephemeral' : '/v1/request', body, RequestResponse)
-      .catch((error: unknown) => {
-        if (ephemeral && error instanceof TypeVaultError && error.message === 'no such route') {
-          throw new TypeVaultError(
-            'unavailable',
-            'the running daemon predates --ephemeral: restart it (typevault lock, then unlock)',
-          )
-        }
-        throw error
-      })
-    print(`Send this link to the human: ${opened.url}\nMatch code: ${opened.code} (post it in the chat too)`)
+    const opened =
+      args.id === undefined
+        ? await openRequest(resolved.access, ephemeral, {
+            name: args.name,
+            preset: args.preset,
+            reason: args.reason,
+            ...(args.tier === undefined ? {} : { tier: args.tier }),
+          })
+        : // Whoever opened it already showed the human its page; the daemon ends the wait when the request expires.
+          { id: args.id, expiresAt: Number.POSITIVE_INFINITY }
+    if (args.id !== undefined) note(`waiting for request ${args.id}`)
     const done = await waitForRequest(resolved.access, opened)
-    if ('stored' in done) return print(`stored as ${done.stored}`)
+    if ('stored' in done) {
+      if (done.stored !== name) throw new TypeVaultError('invalid', `the request stored ${done.stored}, not ${name}`)
+      if (ephemeral) {
+        throw new TypeVaultError('invalid', `the request stored ${done.stored}, so the command was not run`)
+      }
+      return print(`stored as ${done.stored}`)
+    }
+    // Waiting leaves the value with the daemon, so a mismatch here still lets a correct call take it.
+    if (!ephemeral) {
+      throw new TypeVaultError('invalid', 'the request is ephemeral: rerun with --ephemeral -- <command>')
+    }
+    if (done.ready !== name) throw new TypeVaultError('invalid', `the request is for ${done.ready}, not ${name}`)
+    // The opener chose the preset, so only now can its variables be checked, still before the value is taken.
+    if (args.id !== undefined) checkVariables(name, done.preset, args.env)
     const taken = await takeEphemeral(resolved.access, opened.id)
     const value = args.env === undefined ? taken : { ...taken, env: args.env }
     // The agent picked this variable itself, so the entry's own tier counts as the runner's.

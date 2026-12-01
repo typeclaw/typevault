@@ -33,8 +33,13 @@ export type RequestInput = {
   readonly ephemeral?: boolean | undefined
 }
 
-/** How a request settled: stored as an entry, or (ephemeral) held for one `take`. */
-export type RequestOutcome = { readonly stored: EntryName } | { readonly ready: EntryName }
+/**
+ * How a request settled: stored as an entry, or (ephemeral) held for one `take`. A ready request names its preset, so a
+ * client that didn't open it can check the variables it would set before taking the value.
+ */
+export type RequestOutcome =
+  | { readonly stored: EntryName }
+  | { readonly ready: EntryName; readonly preset?: Preset | undefined }
 
 export const matchCode = (): string =>
   [...crypto.getRandomValues(new Uint8Array(6))].map((byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join('')
@@ -155,7 +160,7 @@ export class PromptRequests {
             taking: false,
           })
           await handle.accept()
-          return { ready: input.name }
+          return { ready: input.name, ...(input.preset === undefined ? {} : { preset: input.preset }) }
         }
         await session.access.set({ name: input.name, fields: payload.fields, tier })
         await appendAudit(
