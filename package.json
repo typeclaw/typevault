@@ -1,6 +1,6 @@
 {
   "name": "typevault",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "CLI-first secrets vault for agents",
   "homepage": "https://github.com/typeclaw/typevault#readme",
   "bugs": {
