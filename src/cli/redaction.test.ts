@@ -20,7 +20,8 @@ async function cli(args: readonly string[], input = '') {
     stdin: Buffer.from(input),
     stdout: 'pipe',
     stderr: 'pipe',
-    timeout: 5000,
+    // Only a backstop against a hung process: a slow Windows runner has taken over 5s to init a vault.
+    timeout: 20_000,
   })
   const [code, stdout, stderr] = await Promise.all([
     proc.exited,
