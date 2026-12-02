@@ -88,6 +88,19 @@ export const run = defineCommand({
 const inheritedEnv = (): Record<string, string | undefined> =>
   Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('TYPEVAULT_')))
 
+const DRAIN_MS = 2_000
+const GROUP_POLL_MS = 100
+
+function groupAlive(group: number): boolean {
+  try {
+    process.kill(-group, 0)
+    return true
+  } catch (error) {
+    // EPERM still means a member is there, just not one this process may signal.
+    return !(error instanceof Error && 'code' in error && error.code === 'ESRCH')
+  }
+}
+
 /** Runs `command` with `env`, its output redacted and signals forwarded; exits with the child's code. */
 async function runChild(
   command: string[],
@@ -117,7 +130,12 @@ async function runChild(
     return
   }
   const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
+  // Settles once the caller signals or stops reading: it may be gone, and nothing may drain this process's output.
+  const callerGone = Promise.withResolvers<void>()
+  let gone = false
   const forward = (signal: NodeJS.Signals): void => {
+    gone = true
+    callerGone.resolve()
     if (process.platform === 'win32') {
       child.kill(signal)
       return
@@ -132,16 +150,29 @@ async function runChild(
   // A closed reader must not leave the child or its descendants blocked on their output pipes.
   const onClosed = () => forward('SIGKILL')
   for (const signal of signals) process.on(signal, forward)
+  const output = Promise.all([
+    pump(child.stdout, redactor, process.stdout, onClosed),
+    pump(child.stderr, redactor, process.stderr, onClosed),
+  ])
+  // Once the caller is gone, the child's group exiting is what ends this process: a descendant that left the group
+  // can hold the output pipes open, and stdio whose reader is gone may never drain (#143). Members still in the group
+  // may be shutting down after their leader, so they are waited for.
+  const groupExited = async (): Promise<void> => {
+    if (process.platform === 'win32') return
+    while (groupAlive(child.pid)) await Bun.sleep(GROUP_POLL_MS)
+  }
+  const drained = callerGone.promise
+    .then(() => child.exited)
+    .then(groupExited)
+    .then(() => Bun.sleep(DRAIN_MS))
+  let code: number
   try {
-    const [code] = await Promise.all([
-      child.exited,
-      pump(child.stdout, redactor, process.stdout, onClosed),
-      pump(child.stderr, redactor, process.stderr, onClosed),
-    ])
-    process.exitCode = code
+    ;[code] = await Promise.all([child.exited, Promise.race([output, drained])])
   } finally {
     for (const signal of signals) process.off(signal, forward)
   }
+  if (gone) process.exit(code)
+  process.exitCode = code
 }
 
 async function redactorFor(): Promise<Redactor> {

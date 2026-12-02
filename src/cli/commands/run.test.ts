@@ -162,6 +162,81 @@ async function signalRun(signal: NodeJS.Signals, terminal = false): Promise<void
   }
 }
 
+// The child exits on SIGTERM, but a descendant that left its group keeps the output pipes open.
+const ESCAPED = `
+  process.on('SIGTERM', () => process.exit(3));
+  const escaped = Bun.spawn(['sleep', '30'], { detached: true, stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' });
+  setInterval(() => console.log('tick'), 20);
+  console.log('READY(' + process.pid + ',' + escaped.pid + ')${PADDING}');
+`
+
+// The child exits on SIGTERM at once, while a worker in its group keeps stderr open to finish shutting down.
+const WORKER = `
+  process.on('SIGTERM', () => setTimeout(() => { console.error('worker done'); process.exit(0) }, 4000));
+  setInterval(() => {}, 1000);
+  console.log('ready');
+`
+const WORKER_LEADER = `
+  process.on('SIGTERM', () => process.exit(3));
+  const worker = Bun.spawn([process.execPath, '-e', ${JSON.stringify(WORKER)}], { stdin: 'ignore', stdout: 'pipe', stderr: 'inherit' });
+  await worker.stdout.getReader().read();
+  setInterval(() => {}, 1000);
+  console.log('READY(' + process.pid + ',' + worker.pid + ')${PADDING}');
+`
+
+/** Runs `script`, which prints READY(pids) once its handlers are in place, then loses the caller as `how` says. */
+async function loseCaller(script: string, how: 'signal' | 'closed-output') {
+  const proc = Bun.spawn([process.execPath, CLI, 'run', '--only', 'svc', '--', process.execPath, '-e', script], {
+    cwd: project,
+    env,
+    stdin: 'ignore',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  const stderr = new Response(proc.stderr).text()
+  const reader = proc.stdout.getReader()
+  const decoder = new TextDecoder()
+  let output = ''
+  let pids: number[] = []
+  let result: { code: number; alive: boolean[] }
+  try {
+    while (pids.length === 0) {
+      const chunk = await reader.read()
+      if (chunk.done) throw new Error(`run ended before its child started: ${output}${await stderr}`)
+      output += decoder.decode(chunk.value, { stream: true })
+      const match = /READY\((\d+),(\d+)\)/.exec(output)
+      if (match !== null) pids = [Number(match[1]), Number(match[2])]
+    }
+
+    if (how === 'signal') proc.kill('SIGTERM')
+    else await reader.cancel()
+    const code = await Promise.race([
+      proc.exited,
+      new Promise<never>((_, reject) => {
+        const deadline = AbortSignal.timeout(10_000)
+        deadline.addEventListener('abort', () => reject(new Error('run outlived its caller')), { once: true })
+      }),
+    ])
+
+    result = { code, alive: pids.map(isRunning) }
+  } finally {
+    for (const pid of pids) killIfRunning(pid)
+    if (proc.exitCode === null) proc.kill('SIGKILL')
+    await proc.exited
+  }
+  return { ...result, stderr: await stderr }
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ESRCH') return false
+    throw error
+  }
+}
+
 // Windows has no POSIX process groups or catchable TERM/INT/HUP signals.
 describe.skipIf(process.platform === 'win32')('POSIX run shutdown', () => {
   it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)(
@@ -175,6 +250,20 @@ describe.skipIf(process.platform === 'win32')('POSIX run shutdown', () => {
     async () => signalRun('SIGINT', true),
     20_000,
   )
+
+  it('exits with the child once it exits on a forwarded signal, even with its output still held open (#143)', async () => {
+    expect(await loseCaller(ESCAPED, 'signal')).toMatchObject({ code: 3, alive: [false, true] })
+  })
+
+  it('exits once its output reader closes, even with its output still held open (#143)', async () => {
+    expect(await loseCaller(ESCAPED, 'closed-output')).toMatchObject({ code: 137, alive: [false, true] })
+  })
+
+  it('waits for the rest of the child group to shut down after a forwarded signal (#143)', async () => {
+    const run = await loseCaller(WORKER_LEADER, 'signal')
+    expect(run).toMatchObject({ code: 3, alive: [false, false] })
+    expect(run.stderr).toContain('worker done')
+  })
 })
 
 const timeout = (): TypeVaultError =>
