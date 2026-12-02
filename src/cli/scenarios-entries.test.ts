@@ -287,6 +287,76 @@ it(
   SCENARIO_MS,
 )
 
+// Windows has no catchable SIGTERM, and pgrep is POSIX.
+it.skipIf(process.platform === 'win32')(
+  'request --ephemeral ends with the nested request it runs once its caller is gone (#143)',
+  async () => {
+    // given an ephemeral request whose command is another request still waiting for a human who never answers
+    const alice = await unlockedVault()
+    const grant = await issueGrant(alice)
+    const agent = { ...alice, TYPEVAULT_GRANT: grant }
+    await ok(agent, ['whoami'])
+    const pending = await openThroughDaemon(grant, '/v1/request/ephemeral', { name: 'stripe' })
+    const marker = `nested-${crypto.randomUUID()}`
+    const inner = [
+      'request',
+      'stripe',
+      '--id',
+      pending.id,
+      '--ephemeral',
+      '--env',
+      'STRIPE_KEY',
+      '--',
+      'sh',
+      '-c',
+      `true ${marker}`,
+    ]
+    const outer = ['request', 'resend', '--ephemeral', '--env', 'MAIL_KEY', '--reason', 'send mail', '--']
+    const proc = Bun.spawn([process.execPath, CLI, ...outer, process.execPath, CLI, ...inner], {
+      cwd: project,
+      env: agent,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const read = async (stream: ReadableStream<Uint8Array>, text: string): Promise<string> => {
+      const reader = stream.getReader()
+      const decoder = new TextDecoder()
+      let seen = ''
+      while (!seen.includes(text)) {
+        const chunk = await reader.read()
+        if (chunk.done) throw new Error(`request ended before printing ${text}: ${seen}`)
+        seen += decoder.decode(chunk.value, { stream: true })
+      }
+      reader.releaseLock()
+      return seen
+    }
+    const anyRunning = async (): Promise<boolean> => (await Bun.spawn(['pgrep', '-f', marker]).exited) === 0
+    try {
+      const link = /link to the human: (\S+)/.exec(await read(proc.stdout, 'Match code'))?.[1] ?? ''
+      expect(await submitSecret(link, 'resend', { $default: { type: 'secret', value: 're_live_once' } })).toBe(204)
+      await read(proc.stderr, 'waiting for request')
+
+      // when its caller signals it
+      proc.kill('SIGTERM')
+
+      // then both requests end
+      await Promise.race([
+        proc.exited,
+        new Promise<never>((_, reject) => {
+          const deadline = AbortSignal.timeout(10_000)
+          deadline.addEventListener('abort', () => reject(new Error('request outlived its caller')), { once: true })
+        }),
+      ])
+      expect(await anyRunning()).toBe(false)
+    } finally {
+      if (proc.exitCode === null) proc.kill('SIGKILL')
+      await proc.exited
+      await Bun.spawn(['pkill', '-f', marker]).exited
+    }
+  },
+  SCENARIO_MS,
+)
+
 const Opened = z.object({ id: z.string(), url: z.string() })
 
 /** Opens a request straight through the daemon with the agent's grant, as an app serving the page from its own tunnel does. */
