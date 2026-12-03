@@ -12,6 +12,24 @@ import { ensureDaemon, restartDaemon, stopDaemon } from '../../daemon/spawn'
 import { adminCall, DEFAULT_SESSION_MS, layoutFrom } from '../context'
 import { note, print, readStdin } from '../output'
 
+const MAX_TIMER_MS = 2 ** 31 - 1
+
+/**
+ * Calls `onExpire` once `ms` have passed on the monotonic clock, so a wall-clock change can't move it, waiting in steps
+ * a timer can hold: a longer delay would fire at once, and an unlock can outlast one.
+ */
+export function expireAfter(ms: number, onExpire: () => void): () => void {
+  const deadline = performance.now() + ms
+  let timer: Timer | undefined
+  const wait = (): void => {
+    const left = deadline - performance.now()
+    if (left <= 0) return onExpire()
+    timer = setTimeout(wait, Math.min(left, MAX_TIMER_MS))
+  }
+  wait()
+  return () => clearTimeout(timer)
+}
+
 function promptPortOf(value: string | undefined): number | undefined {
   if (value === undefined || value === '') return undefined
   const port = Number(value)
@@ -62,9 +80,9 @@ export const daemon = defineCommand({
         process.once('SIGINT', resolve)
         process.once('SIGTERM', resolve)
         void running.stopRequested.then(resolve)
-        const expiry = ttlMs === undefined ? undefined : setTimeout(resolve, ttlMs)
+        const cancelExpiry = ttlMs === undefined ? undefined : expireAfter(ttlMs, resolve)
         await promise
-        clearTimeout(expiry)
+        cancelExpiry?.()
         await running.stop()
       },
     }),
