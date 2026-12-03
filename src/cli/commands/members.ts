@@ -238,18 +238,24 @@ export const identity = defineCommand({
   },
 })
 
-const MAX_TIMER_MS = 2 ** 31 - 1
+const MAX_SESSION_MS = 30 * 86_400_000
 
 export const unlock = defineCommand({
   meta: { name: 'unlock', description: 'Unlock this vault for a while, so you and your agents can use it' },
-  args: { for: { type: 'string', default: '8h', description: 'How long, e.g. 30m, 8h' } },
+  args: {
+    duration: { type: 'positional', required: false, description: 'How long, e.g. 30m, 8h, 30d (default 8h)' },
+    for: { type: 'string', description: 'The same duration, as a flag' },
+  },
   async run({ args }) {
     const env = process.env
-    const ttlMs = args.for === undefined ? DEFAULT_SESSION_MS : parseTtl(args.for)
-    if (ttlMs > MAX_TIMER_MS) throw new TypeVaultError('invalid', '--for is too long (at most 24 days)')
+    const durations = [...args._, ...(args.for === undefined ? [] : [args.for])]
+    if (durations.length > 1) throw new TypeVaultError('invalid', 'give one duration: as an argument or with --for')
+    const duration = durations[0]
+    const ttlMs = duration === undefined ? DEFAULT_SESSION_MS : parseTtl(duration)
+    if (ttlMs > MAX_SESSION_MS) throw new TypeVaultError('invalid', 'an unlock lasts at most 30 days')
     const started = (await unlockSession(env, passwords(), ttlMs)) !== undefined
     const id = vaultIdOf((await openPublic(env)).state.owner.signPublic)
-    print(started ? `unlocked vault ${id} for ${args.for}` : `vault ${id} is already unlocked`)
+    print(started ? `unlocked vault ${id} for ${duration ?? '8h'}` : `vault ${id} is already unlocked`)
   },
 })
 

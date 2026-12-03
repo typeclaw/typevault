@@ -83,6 +83,27 @@ it('rejects a zero unlock duration before starting a daemon', async () => {
   expect(result.stderr).not.toContain('daemon did not start')
 })
 
+it('unlocks for a duration given as an argument, up to 30 days', async () => {
+  // when the owner unlocks for 30 days, longer than one timer can wait
+  const unlocked = succeeds(await cli(['unlock', '30d', '--vault-password-stdin'], owner, `${PASSWORD}\n`))
+
+  // then the session stays up and serves reads
+  expect(unlocked.stdout).toContain('for 30d')
+  succeeds(await cli(['ls'], owner))
+})
+
+it.each([[['31d']], [['8h', '--for', '8h']], [['30d', '8h']]])(
+  'refuses unlock %p before starting a daemon',
+  async (args) => {
+    const result = await cli(['unlock', ...args, '--vault-password-stdin'], owner, `${PASSWORD}\n`)
+    expect({ code: result.code, stderr: result.stderr }).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining('typevault: '),
+    })
+    expect((await cli(['ls'], owner)).stderr).toContain('the vault is locked')
+  },
+)
+
 it.each(['github/late', 'TYPEVAULT://GitHub/Late', 'typevault://github/late'])(
   'keeps an expired sealed write only when doctor --adopt-expired pins it (as %p)',
   async (named) => {

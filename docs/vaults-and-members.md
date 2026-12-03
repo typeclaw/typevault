@@ -57,7 +57,7 @@ changes on every start, or clones of one image sharing a machine ID.
 
 ```sh
 typevault init                                   # the first time: choose a password, save the printed Secret Key
-typevault unlock --for 8h                        # your key goes to the daemon until then
+typevault unlock 8h                              # your key goes to the daemon until then (at most 30d)
 typevault lock                                   # ends the session and every live grant now
 typevault passwd                                 # new password; your key and every vault stay the same
 typevault touch-id enable                        # on a Mac: unlock with Touch ID instead of the password
@@ -78,7 +78,7 @@ sealed copy to `members/<name>.key`, so on a new device `typevault identity rest
 and the password. Keep the Secret Key somewhere safe: `typevault identity export --to 1password --vault Backup`. A
 machine's identity holds its key directly, or the key comes from `TYPEVAULT_KEY`.
 
-`unlock` starts a daemon that holds your key until `--for` runs out (8h by default) or `typevault lock`. The vault counts
+`unlock` starts a daemon that holds your key until its duration runs out (8h by default, 30d at most) or `typevault lock`. The vault counts
 as unlocked only while that session is running: a daemon without one (a machine member's, or one left from an older
 release) is stopped and replaced, once the password checks out. Without a grant, your CLI and your agents read through
 the session. Agents never see the password or the key, and live grants you issue work only while it runs.
