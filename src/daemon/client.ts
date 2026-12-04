@@ -20,6 +20,9 @@ export const toCode = (code: string): ErrorCode => CODES.find((known) => known =
 
 export type CallOptions = { readonly token?: string; readonly timeoutMs?: number }
 
+// A listening daemon can take longer to answer under load, notably on Windows CI.
+const PING_TIMEOUT_MS = 3_000
+
 /** One JSON request to the daemon over its unix socket. Daemon errors come back as TypeVaultError. */
 export async function callDaemon<T>(
   socket: string,
@@ -76,7 +79,7 @@ export async function callDaemon<T>(
 export async function servingPid(socket: string): Promise<number | undefined> {
   const Ping = z.object({ ok: z.literal(true), pid: z.number().int().positive() })
   try {
-    return (await callDaemon(socket, '/v1/ping', {}, Ping, { timeoutMs: 1_000 })).pid
+    return (await callDaemon(socket, '/v1/ping', {}, Ping, { timeoutMs: PING_TIMEOUT_MS })).pid
   } catch (error) {
     if (error instanceof TypeVaultError || error instanceof z.ZodError) return undefined
     if (error instanceof Error && error.name === 'TimeoutError') return undefined
@@ -88,7 +91,7 @@ export async function servingPid(socket: string): Promise<number | undefined> {
 export async function servingVersion(socket: string): Promise<string | null | undefined> {
   const Ping = z.object({ ok: z.literal(true), version: z.string().optional() })
   try {
-    return (await callDaemon(socket, '/v1/ping', {}, Ping, { timeoutMs: 1_000 })).version ?? null
+    return (await callDaemon(socket, '/v1/ping', {}, Ping, { timeoutMs: PING_TIMEOUT_MS })).version ?? null
   } catch (error) {
     if (error instanceof TypeVaultError || (error instanceof Error && error.name === 'TimeoutError')) return undefined
     throw error
@@ -97,7 +100,7 @@ export async function servingVersion(socket: string): Promise<string | null | un
 
 export async function isDaemonAlive(socket: string): Promise<boolean> {
   try {
-    await callDaemon(socket, '/v1/ping', {}, z.object({ ok: z.literal(true) }), { timeoutMs: 1_000 })
+    await callDaemon(socket, '/v1/ping', {}, z.object({ ok: z.literal(true) }), { timeoutMs: PING_TIMEOUT_MS })
     return true
   } catch (error) {
     if (error instanceof TypeVaultError || (error instanceof Error && error.name === 'TimeoutError')) return false
