@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-
 import { generateX25519Identity, identityToRecipient } from 'age-encryption'
 import { z } from 'zod'
 
@@ -10,6 +8,7 @@ import { CertSchema, issueCert, signerOf } from '../core/entries'
 import { TypeVaultError } from '../core/errors'
 import { reach } from '../core/state'
 import { resolveName, type Vault } from '../core/vault'
+import { grantText, vaultSuffix } from './grant-vault'
 import { EntryValueSchema, toEntryValue } from './schemas'
 import { allowsEntry, type GrantScope } from './scope'
 import { type EntryValue, toValue, writtenFromAbove } from './types'
@@ -83,7 +82,7 @@ export async function issueSealedGrant(vault: Vault, request: SealedRequest): Pr
     },
     vault.anchorsFile,
   )
-  return `${PREFIX}${toBase64Url(utf8(identity))}.${toBase64Url(sealed)}`
+  return `${PREFIX}${toBase64Url(utf8(identity))}.${toBase64Url(sealed)}${vaultSuffix(vault.layout.name)}`
 }
 
 /** The key of a tier this member holds that reaches every one of `tiers`, to sign the grant's certificate. */
@@ -99,18 +98,10 @@ async function memberTierKey(vault: Vault, tiers: readonly string[]): Promise<Se
 
 /** Opens `tvg1:...` or `@/path/to/file` holding one. */
 export async function readSealedGrant(raw: string): Promise<SealedBundle> {
-  let text = raw
-  if (raw.startsWith('@')) {
-    try {
-      text = readFileSync(raw.slice(1), 'utf8')
-    } catch (error) {
-      if (!(error instanceof Error)) throw error
-      throw new TypeVaultError('invalid', `cannot read the sealed grant file "${raw.slice(1)}"`)
-    }
-  }
+  const text = grantText(raw)
   try {
     const token = text.trim()
-    const [identity, ciphertext, extra] = token.slice(PREFIX.length).split('.')
+    const [identity, ciphertext, , extra] = token.slice(PREFIX.length).split('.')
     if (!token.startsWith(PREFIX) || !identity || !ciphertext || extra !== undefined) {
       throw new TypeVaultError('invalid', 'not a sealed typevault grant')
     }

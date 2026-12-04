@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { defineCommand, runCommand, runMain } from 'citty'
 
+import { grantVault } from '../access/grant-vault'
 import { TypeVaultError } from '../core/errors'
 import { validateVaultName } from '../core/layout'
 import { PACKAGE_VERSION } from '../core/version'
@@ -111,6 +112,8 @@ if (wantsUsage || wantsVersion) {
     checkProjectVersion()
     // no-excuse-ok: catch (top-level CLI boundary turns typed errors into a one-line message)
     if (selected !== undefined) process.env['TYPEVAULT_VAULT'] = validateVaultName(selected)
+    const grant = process.env['TYPEVAULT_GRANT']?.trim()
+    if (grant) process.env['TYPEVAULT_VAULT'] = grantVault(grant, process.env['TYPEVAULT_VAULT'])
     await runCommand(main, { rawArgs })
   } catch (error) {
     if (error instanceof TypeVaultError) {

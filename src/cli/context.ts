@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 import { z } from 'zod'
 
+import { grantVault } from '../access/grant-vault'
 import { machineKeys } from '../access/keys'
 import { ScopedVault } from '../access/scoped'
 import { readSealedGrant } from '../access/sealed'
@@ -52,9 +53,11 @@ export const wantsGlobal = (env: Env): boolean => {
 
 /** The selected vault, or undefined when no project vault is found from `cwd`. Never falls back to the global one. */
 export function findLayout(env: Env, cwd: string = process.cwd()): Layout | undefined {
-  if (wantsGlobal(env)) return globalLayout(env)
+  const grant = env['TYPEVAULT_GRANT']?.trim()
+  const selected = grant ? { ...env, TYPEVAULT_VAULT: grantVault(grant, env['TYPEVAULT_VAULT']) } : env
+  if (wantsGlobal(env)) return globalLayout(selected)
   const dir = findLocalVault(cwd, env)
-  return dir === undefined ? undefined : localLayout(dir, env)
+  return dir === undefined ? undefined : localLayout(dir, selected)
 }
 
 export function layoutFrom(env: Env, cwd: string = process.cwd()): Layout {
@@ -247,7 +250,9 @@ export async function resolveAccess(env: Env): Promise<ResolvedAccess> {
     return { kind: 'live', access: new LiveAccess(layout.agentSocket, grant) }
   }
   if (grant.startsWith('tvg1:') || grant.startsWith('@')) {
-    return { kind: 'sealed', access: new SealedAccess(await readSealedGrant(grant), findLayout(env), env) }
+    const layout = findLayout(env)
+    if (layout && existsSync(layout.container)) requireLocal(layout)
+    return { kind: 'sealed', access: new SealedAccess(await readSealedGrant(grant), layout, env) }
   }
   throw new TypeVaultError('invalid', 'TYPEVAULT_GRANT is not a typevault grant')
 }

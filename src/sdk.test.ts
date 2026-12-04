@@ -163,3 +163,20 @@ console.log(JSON.stringify(await admin.list()))`,
     expect((await client.get(n('stripe'))).fields).toEqual({ key: { type: 'secret' as const, value: 'sk_live_x' } })
   })
 })
+
+it.each([false, true])('routes a named grant without a vault option (sealed=%s)', async (sealed) => {
+  // given ops beside default, served by its own daemon
+  const env = { ...envIn(root), TYPEVAULT_VAULT: 'ops' }
+  const key = await machineVault(env)
+  const vault = await Vault.open(globalLayout(env), [key], env)
+  await new Admin(vault).addTier('ops')
+  const running = await startDaemon({ layout: vault.layout, keys: [key], env })
+  try {
+    const grant = await createAdmin({ ...at(root), vault: 'ops' }).grant({ tiers: ['ops'], sealed })
+    // then only ops is selected, and an explicit conflicting vault is refused
+    expect(await (await createClient({ ...at(root), grant })).list()).toEqual([])
+    await expect(createClient({ ...at(root), grant, vault: 'default' })).rejects.toMatchObject({ code: 'denied' })
+  } finally {
+    await running.stop()
+  }
+})
