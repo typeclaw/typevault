@@ -4,25 +4,26 @@ Environment variables, on-disk layout, and known limits.
 
 ## Environment
 
-| Variable                                        | Effect                                                                                            |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `TYPEVAULT_GRANT`                               | The grant this process uses; unset means the unlocked session, or direct mode for a machine       |
-| `TYPEVAULT_GLOBAL`                              | Same as `-g`                                                                                      |
-| `TYPEVAULT_DIR`                                 | Use the vault at this path as the global one (default `~/.typevault`)                             |
-| `TYPEVAULT_KEY`                                 | A machine member's key, instead of the identity file (`identity export`)                          |
-| `TYPEVAULT_TIER`                                | Default tier for `set`                                                                            |
-| `TYPEVAULT_CEILING`                             | Admin socket to grant through (default `default`)                                                 |
-| `TYPEVAULT_OWNER`                               | Pin the owner key (or an earlier one it was handed over from) instead of trusting it on first use |
-| `TYPEVAULT_PROMPT_PORT`, `TYPEVAULT_PUBLIC_URL` | Where the daemon serves `request` pages                                                           |
-| `TYPEVAULT_STATE_DIR`                           | The vault's private state, instead of `checkouts/<id>/`; one machine at a time                    |
-| `TYPEVAULT_RUN_DIR`                             | Where the daemon's sockets live, for a state directory too deep for a socket path                 |
-| `TYPEVAULT_HOST_ID`                             | This machine's name in `daemon.holder` and audit anchors (default: the machine ID's hash)         |
-| `TYPEVAULT_DEBUG`                               | Set to `1` to include unexpected CLI error stacks in diagnostics                                  |
+| Variable                                        | Effect                                                                                                      |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `TYPEVAULT_GRANT`                               | The grant this process uses; unset means the unlocked session, or direct mode for a machine                 |
+| `TYPEVAULT_GLOBAL`                              | Same as `-g`                                                                                                |
+| `TYPEVAULT_VAULT`                               | Vault name within the selected container, like `--vault <name>` (default `default`, or the name in a grant) |
+| `TYPEVAULT_DIR`                                 | Use this container for global vaults (default `~/.typevault`)                                               |
+| `TYPEVAULT_KEY`                                 | A machine member's key, instead of the identity file (`identity export`)                                    |
+| `TYPEVAULT_TIER`                                | Default tier for `set`                                                                                      |
+| `TYPEVAULT_CEILING`                             | Admin socket to grant through (default `default`)                                                           |
+| `TYPEVAULT_OWNER`                               | Pin the owner key (or an earlier one it was handed over from) instead of trusting it on first use           |
+| `TYPEVAULT_PROMPT_PORT`, `TYPEVAULT_PUBLIC_URL` | Where the daemon serves `request` pages                                                                     |
+| `TYPEVAULT_STATE_DIR`                           | The vault's private state, instead of `checkouts/<id>/`; one machine at a time                              |
+| `TYPEVAULT_RUN_DIR`                             | Where the daemon's sockets live, for a state directory too deep for a socket path                           |
+| `TYPEVAULT_HOST_ID`                             | This machine's name in `daemon.holder` and audit anchors (default: the machine ID's hash)                   |
+| `TYPEVAULT_DEBUG`                               | Set to `1` to include unexpected CLI error stacks in diagnostics                                            |
 
 ## Layout
 
 ```
-~/.typevault/           # the global vault ($TYPEVAULT_DIR): ciphertext and wrapped keys only, safe to commit
+~/.typevault/vaults/<name>/  # under the global container ($TYPEVAULT_DIR); default is a name too
   entries/              # one signed file per entry, named <tier>.<random id>
   tiers/                # tier keys wrapped to the owner, including tiers and members
   owner/                # the owner key wrapped to each owner member
@@ -31,7 +32,7 @@ Environment variables, on-disk layout, and known limits.
   owner.json
   audit-anchors/        # one file per checkout's audit chain
 
-<project>/.typevault/   # a project vault: the same files, all safe to commit
+<project>/.typevault/vaults/<name>/  # a project vault: the same files, all safe to commit
 
 ~/.config/typevault/    # $XDG_CONFIG_HOME/typevault: private to this user, never commit
   identity.json         # this device's identity (0600)
@@ -43,6 +44,8 @@ Environment variables, on-disk layout, and known limits.
 $TYPEVAULT_STATE_DIR/   # when set: the same contents as checkouts/<id>/, in place of it
 $TYPEVAULT_RUN_DIR/     # when set: the sockets, instead of run/
 ```
+
+`vault add <name>` creates a local vault; `vault ls` reports name, kind and lock state. `vault rm <name> --yes` locks it and removes its directory. A directory containing only `remote.json` is listed as remote but cannot be selected in this release. See [Vaults and members](vaults-and-members.md) for the upgrade procedure.
 
 ## Known limits
 

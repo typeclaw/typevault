@@ -37,7 +37,7 @@ Requires Bun ≥ 1.3.
 ## Quickstart
 
 ```sh
-typevault init                                   # creates .typevault/ here; the first time, also your password and Secret Key
+typevault init                                   # creates .typevault/vaults/default/ here; the first time, also your password and Secret Key
 typevault unlock                                 # once per session (8h by default); your agents read through it
 
 printf '%s' "$OPENAI_KEY" | typevault set typevault://openai --preset api_key --stdin
@@ -48,7 +48,9 @@ typevault run -- ./deploy.sh                     # OPENAI and ANTHROPIC arrive a
 typevault whoami                                 # live grant, sealed grant, unlocked session or machine key
 ```
 
-Commands use the nearest project vault, like `bun` and `npm`; `-g` selects the global one in `~/.typevault`.
+Commands use one named vault in the nearest project, or under `~/.typevault/` with `-g`. The name is `default` unless you select another with `--vault <name>`, `TYPEVAULT_VAULT`, or a grant. Use `typevault vault add ops` to create a separate vault, `typevault vault ls` to list vaults, and `typevault vault rm ops --yes` to remove it.
+
+**Upgrading a shared repo?** Upgrade every client before pulling the new layout. The first command locks any still-running older daemon and moves the root vault’s files into `vaults/default/`; review and commit the moves.
 
 ## How it works
 
