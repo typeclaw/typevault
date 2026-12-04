@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 
 import { localLayout } from '../core/layout'
+import { PACKAGE_VERSION } from '../core/version'
 import { callDaemon, servingPid } from '../daemon/client'
 import { addWorktree, base, cli, main, owner, PASSWORD, succeeds } from './worktree.harness'
 
@@ -74,7 +75,7 @@ it.each(['denied', 'expired', 'unavailable'])(
       unix: source.agentSocket,
       fetch: (request) =>
         new URL(request.url).pathname === '/v1/ping'
-          ? Response.json({ ok: true })
+          ? Response.json({ ok: true, version: PACKAGE_VERSION })
           : Response.json({ error: { code, message: 'test refusal' } }, { status: 403 }),
     })
     try {

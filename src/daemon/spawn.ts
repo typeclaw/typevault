@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -11,9 +11,12 @@ import { encodeSecretKey, type SecretKey } from '../core/crypto'
 import { TypeVaultError } from '../core/errors'
 import { ensureDir } from '../core/fsx'
 import { claimDaemon, type DaemonClaim, refuseForeignDaemon } from '../core/holder'
-import { configDir, type Layout } from '../core/layout'
+import { configDir, type Layout, localLayout } from '../core/layout'
 import { holdLock, isLockHeld } from '../core/lock'
+import { readOwner } from '../core/owner-trust'
+import { hasWorktreeOwner } from '../core/state'
 import { PACKAGE_VERSION } from '../core/version'
+import { worktreeVaults } from '../core/worktrees'
 import { callDaemon, isDaemonAlive, servingPid, servingVersion } from './client'
 
 type Env = Readonly<Record<string, string | undefined>>
@@ -29,55 +32,142 @@ export const INTERNAL_WORKER = 'TYPEVAULT_INTERNAL_WORKER'
  * Starts the daemon in the background if it isn't running, like gpg-agent. Only a machine member can start one
  * unattended; a human's daemon is started by `typevault unlock`, so a locked vault stays locked.
  *
- * A daemon from another release is replaced when it is a machine member's and this process can start one. An
- * unlocked session is never replaced: its key is gone with it, and only its human can type the password again.
+ * A daemon from another release locks the vault first. Only a machine member can then start one unattended.
  */
 export async function ensureDaemon(layout: Layout, env: Env): Promise<void> {
-  const running = await servingVersion(layout.agentSocket)
-  if (running !== undefined) {
-    if (running === PACKAGE_VERSION) return
-    if (existsSync(layout.sessionFile) || machineKeys(env).length === 0) {
-      throw versionMismatch(layout, running, PACKAGE_VERSION)
-    }
-    try {
-      await stopDaemon(layout)
-    } catch (error) {
-      // Another command replacing it at the same time already stopped it.
-      if (!(error instanceof TypeVaultError && error.code === 'not_found')) throw error
-    }
-  }
-  if (machineKeys(env).length === 0) throw new TypeVaultError('locked', LOCKED_MESSAGE)
+  const daemon = await checkDaemonUpgrade(layout, env)
+  if (daemon.kind === 'current') return
+  requireMachineKey(daemon, env)
   refuseForeignDaemon(layout, env)
   await startBackground(layout, env, [process.execPath, CLI, 'daemon', 'run', ...vaultArgs(layout)])
 }
 
 /**
  * Stops this checkout's daemon, if running, and starts a fresh one. Only a machine member's daemon can come back on
- * its own: an unlocked session's key would be gone with it, so that one is refused before anything stops.
+ * its own. A same-release unlocked session is left running; a version mismatch locks the vault first.
  */
 export async function restartDaemon(layout: Layout, env: Env): Promise<void> {
-  // A token with no daemon answering was left by a killed session; the new daemon clears it on start.
-  if (existsSync(layout.sessionFile) && (await isDaemonAlive(layout.agentSocket))) {
+  const daemon = await checkDaemonUpgrade(layout, env)
+  if (daemon.kind === 'current' && existsSync(layout.sessionFile)) {
     throw new TypeVaultError(
       'conflict',
       'this daemon holds an unlocked session, which a restart would end: run `typevault lock`, then `typevault unlock`',
     )
   }
-  if (machineKeys(env).length === 0) throw new TypeVaultError('locked', LOCKED_MESSAGE)
-  try {
-    await stopDaemon(layout)
-  } catch (error) {
-    if (!(error instanceof TypeVaultError && error.code === 'not_found')) throw error
-  }
+  requireMachineKey(daemon, env)
+  if (daemon.kind !== 'upgraded') await stopIfRunning(layout)
   await ensureDaemon(layout, env)
 }
 
-function versionMismatch(layout: Layout, running: string | null, version: string): TypeVaultError {
-  const from = running === null ? 'is from an older release' : `is version ${running}`
-  const fix = existsSync(layout.sessionFile)
-    ? 'run `typevault lock`, then `typevault unlock`'
-    : 'run `typevault daemon stop`; a machine member starts the new one'
-  return new TypeVaultError('conflict', `the running typevault daemon ${from}, not ${version}: ${fix}`)
+type DaemonRelease =
+  | { readonly kind: 'absent' | 'current' }
+  | { readonly kind: 'upgraded'; readonly reason: string; readonly hadSession: boolean }
+
+export const lockedAfterUpgrade = (reason: string): TypeVaultError =>
+  new TypeVaultError('locked', `${reason}; run \`typevault unlock\``)
+
+function requireMachineKey(daemon: DaemonRelease, env: Env): void {
+  const machine = machineKeys(env).length > 0
+  if (daemon.kind === 'upgraded' && (daemon.hadSession || !machine)) throw lockedAfterUpgrade(daemon.reason)
+  if (!machine) throw new TypeVaultError('locked', LOCKED_MESSAGE)
+}
+
+/** Locks on a version mismatch and reports why; callers decide whether they can unlock. */
+export async function checkDaemonUpgrade(layout: Layout, env: Env, selected = layout): Promise<DaemonRelease> {
+  const running = await servingVersion(layout.agentSocket)
+  if (running === undefined) return { kind: 'absent' }
+  if (running === PACKAGE_VERSION) return { kind: 'current' }
+
+  const hadSession = existsSync(layout.sessionFile)
+  const upgrade =
+    running === null
+      ? 'typevault was upgraded from an older release'
+      : `typevault was upgraded (${running} -> ${PACKAGE_VERSION})`
+  if (!existsSync(layout.controlSocket) && !isLockHeld(layout.daemonLock)) {
+    throw new TypeVaultError(
+      'locked',
+      `${upgrade}: ask a human to run \`typevault lock\` and \`typevault unlock\` on the host, then issue a fresh grant`,
+    )
+  }
+  await lockVault(layout, env, { otherVaults: false, selected })
+  return { kind: 'upgraded', reason: `${upgrade}: the vault was locked`, hadSession }
+}
+
+const hasSession = async (layout: Layout): Promise<boolean> =>
+  existsSync(layout.sessionFile) && (await isDaemonAlive(layout.agentSocket))
+
+/** State and socket overrides select this checkout only; siblings resolve their own runtime paths. */
+const siblingLayout = (vault: string, env: Env): Layout =>
+  localLayout(vault, { ...env, TYPEVAULT_RUN_DIR: undefined, TYPEVAULT_STATE_DIR: undefined })
+
+/** This vault in the repository's other worktrees, where a session is unlocked: one unlock serves them all. */
+export async function worktreeSessions(layout: Layout, env: Env, signPublic?: string): Promise<readonly Layout[]> {
+  if (layout.scope !== 'local') return []
+  const sessions: Layout[] = []
+  for (const vault of await worktreeVaults(layout.vault)) {
+    const worktree = siblingLayout(vault, env)
+    if (signPublic !== undefined) {
+      try {
+        if (!hasWorktreeOwner(worktree, signPublic)) continue
+      } catch (error) {
+        if (error instanceof TypeVaultError) continue
+        throw error
+      }
+    }
+    if (await hasSession(worktree)) sessions.push(worktree)
+  }
+  return sessions
+}
+
+/** Ends the sessions and live grants reached by `typevault lock`, including those in other worktrees. */
+export async function lockVault(
+  layout: Layout,
+  env: Env,
+  { otherVaults = true, selected = layout }: { readonly otherVaults?: boolean; readonly selected?: Layout } = {},
+): Promise<boolean> {
+  // An owner that can't be read doesn't prove another vault, so lock still reaches it.
+  // Every key the signature-verified handover chain passed through, ending at the current one.
+  const ownerKeys = (target: Layout): ReadonlySet<string> | undefined => {
+    try {
+      const owner = readOwner(target)
+      return new Set([...owner.handovers.map(({ from }) => from), owner.signPublic])
+    } catch (error) {
+      if (error instanceof TypeVaultError) return undefined
+      throw error
+    }
+  }
+  const own = ownerKeys(layout)
+  const vaults = layout.scope === 'local' ? await worktreeVaults(layout.vault) : []
+  // A source worktree can trigger the lock, but the selected checkout still owns the caller's overrides.
+  const selectedVault = selected === layout ? undefined : realpathSync(selected.vault)
+  // A grant issued in a worktree outlives its daemon, so this vault's worktrees all count, running or not.
+  const sameVault = vaults
+    .map((vault) => (vault === selectedVault ? selected : siblingLayout(vault, env)))
+    .filter((worktree) => {
+      const other = ownerKeys(worktree)
+      // Any shared key from the verified chains identifies the vault, even after an owner rotation.
+      return own === undefined || other === undefined || [...other].some((key) => own.has(key))
+    })
+  // Otherwise an unlocked session could be shared here again on the next read. A different vault keeps its grants.
+  const sessions = otherVaults ? await worktreeSessions(layout, env) : []
+  const otherSessions = sessions.filter((session) => !sameVault.some((worktree) => worktree.vault === session.vault))
+  let locked = false
+  for (const target of otherSessions) locked = (await stopIfRunning(target)) || locked
+  for (const target of [...sameVault, layout]) {
+    locked = (await stopIfRunning(target)) || locked
+    await endLiveGrants(target, env)
+  }
+  return locked
+}
+
+async function stopIfRunning(layout: Layout): Promise<boolean> {
+  try {
+    await stopDaemon(layout)
+    return true
+  } catch (error) {
+    if (error instanceof TypeVaultError && error.code === 'not_found') return false
+    throw error
+  }
 }
 
 /**
@@ -107,7 +197,8 @@ export async function startSession(
 }
 
 /**
- * Stops this checkout's daemon and waits until it is gone, cleanup included: until it releases `run/daemon.lock`.
+ * Stops this checkout's daemon and waits for cleanup (`run/daemon.lock`), and on Windows for the serving process
+ * to exit: releasing the lock doesn't release the process's working directory or inherited log handles.
  * Only the process that answers on the checkout's socket is signaled, by the PID it reports itself, so a stale PID
  * file can never aim the signal at an unrelated process.
  */
@@ -119,7 +210,7 @@ export async function stopDaemon(layout: Layout): Promise<void> {
       // Something answers but holds no daemon lock: a daemon from an older release. It can't be identified safely.
       throw new TypeVaultError(
         'conflict',
-        `a typevault daemon from an older release is running here; stop it (its PID is in ${pidFile}) and retry`,
+        `a typevault daemon from an older release is running without a daemon lock (PID file: ${pidFile}); see "Recover from a legacy daemon" in docs/vaults-and-members.md`,
       )
     }
     // No lock and no socket, yet the PID file names a live process: an older daemon still cleaning up, or an
@@ -137,9 +228,12 @@ export async function stopDaemon(layout: Layout): Promise<void> {
   // its cleanup short, so this just waits.
   if (serving !== undefined) await tellToStop(layout, serving)
   const deadline = Date.now() + STOP_TIMEOUT_MS
-  while (isLockHeld(layout.daemonLock)) {
+  for (;;) {
+    const lockHeld = isLockHeld(layout.daemonLock)
+    if (!lockHeld && !(process.platform === 'win32' && serving !== undefined && isRunning(serving))) return
     if (Date.now() > deadline) {
-      throw new TypeVaultError('unavailable', `the typevault daemon did not stop (${layout.daemonLock} is still held)`)
+      const why = lockHeld ? `${layout.daemonLock} is still held` : `process ${serving} is still running`
+      throw new TypeVaultError('unavailable', `the typevault daemon did not stop (${why})`)
     }
     await Bun.sleep(POLL_MS)
   }

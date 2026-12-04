@@ -93,6 +93,19 @@ the unlocked one starts there, with the worktree's own files and state, until th
 lock` in any of them locks them all. Only worktrees the repository lists count: a clone of the repository or a copy of
 the vault needs its own `unlock`.
 
+When TypeVault finds a daemon from a different release, it ends sessions and revokes live grants in this vault's
+worktrees, leaving other vaults alone. If the command can ask for your password or Touch ID, it can unlock again
+right away; otherwise run `typevault unlock`. Issue fresh live grants after unlocking. A machine member using its
+key can start a replacement daemon automatically.
+
+### Recover from a legacy daemon
+
+An agent with only the agent socket needs a human to run `typevault lock` and `typevault unlock` on the host and
+issue a fresh grant. If `typevault lock` refuses because the old daemon holds no daemon lock, read `daemon.pid`
+in the daemon's run directory (the error names the file), verify in the host's process list that the PID is the
+TypeVault daemon for this vault, and terminate that process; then run `typevault lock` and `typevault unlock` on
+the host and issue fresh grants.
+
 On a Mac with Touch ID, `typevault touch-id enable` asks for your password once and seals a copy of your member key to
 a key in the Mac's Secure Enclave that works only after a touch; from then on `unlock` (and owner commands) ask for
 your finger instead. The copy lives only in this device's `identity.json` and opens only on this Mac, with the

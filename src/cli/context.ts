@@ -20,15 +20,23 @@ import {
 } from '../core/identity'
 import { findLocalVault, globalLayout, type Layout, localLayout } from '../core/layout'
 import type { EntryName } from '../core/naming'
-import { loadState } from '../core/state'
+import { loadState, readOwner } from '../core/state'
 import { touchIdAvailable } from '../core/touch-id'
 import { readSnapshot, Vault } from '../core/vault'
-import { worktreeVaults } from '../core/worktrees'
-import { callDaemon, isDaemonAlive } from '../daemon/client'
+import { PACKAGE_VERSION } from '../core/version'
+import { callDaemon, isDaemonAlive, servingVersion } from '../daemon/client'
 import { LiveAccess } from '../daemon/live-access'
 import { ownerWindowMessage } from '../daemon/owner-window'
 import { ChallengeSchema } from '../daemon/protocol'
-import { ensureDaemon, LOCKED_MESSAGE, startSession, stopDaemon } from '../daemon/spawn'
+import {
+  checkDaemonUpgrade,
+  ensureDaemon,
+  lockedAfterUpgrade,
+  LOCKED_MESSAGE,
+  startSession,
+  stopDaemon,
+  worktreeSessions,
+} from '../daemon/spawn'
 import { note } from './output'
 import { ownerChange } from './owner-change'
 import { type Passwords, passwords, passwordsFromStdin } from './password'
@@ -124,7 +132,9 @@ export async function unlockSession(
   purpose = UNLOCK,
 ): Promise<SecretKey | undefined> {
   const layout = layoutFrom(env)
-  if (await hasSession(layout)) return undefined
+  const daemon = await checkDaemonUpgrade(layout, env)
+  if (daemon.kind === 'current' && existsSync(layout.sessionFile)) return undefined
+  if (daemon.kind === 'upgraded') note(`${daemon.reason}; live grants were revoked`)
   const identity = readIdentity(env)
   const key = await unlockHuman(env, identity, passwords, purpose)
   const vault = await Vault.open(layout, [key], env)
@@ -145,24 +155,8 @@ export async function unlockSession(
   return key
 }
 
-const hasSession = async (layout: Layout): Promise<boolean> =>
-  existsSync(layout.sessionFile) && (await isDaemonAlive(layout.agentSocket))
-
-/** This vault in the repository's other worktrees, where a session is unlocked: one unlock serves them all. */
-export async function worktreeSessions(layout: Layout, env: Env): Promise<readonly Layout[]> {
-  if (layout.scope !== 'local') return []
-  const sessions: Layout[] = []
-  for (const vault of await worktreeVaults(layout.vault)) {
-    const worktree = localLayout(vault, env)
-    if (await hasSession(worktree)) sessions.push(worktree)
-  }
-  return sessions
-}
-
 /** Starts here the session unlocked in another worktree, if any; that worktree's daemon checks this is one. */
-async function shareWorktreeSession(layout: Layout, env: Env): Promise<boolean> {
-  const [unlocked] = await worktreeSessions(layout, env)
-  if (unlocked === undefined) return false
+async function shareWorktreeSession(layout: Layout, unlocked: Layout): Promise<boolean> {
   const token = readFileSync(unlocked.sessionFile, 'utf8').trim()
   try {
     await callDaemon(unlocked.agentSocket, '/v1/attach', { vault: layout.vault }, z.object({ ok: z.literal(true) }), {
@@ -271,18 +265,36 @@ async function sessionAccess(
 ): Promise<{ readonly access: LiveAccess; readonly unlockedWith?: SecretKey }> {
   const layout = layoutFrom(env)
   await checkOwnerPin(layout, env)
+  const daemon = await checkDaemonUpgrade(layout, env)
   let unlockedWith: SecretKey | undefined
-  if (!(await hasSession(layout)) && !(await shareWorktreeSession(layout, env))) {
-    const identity = readIdentity(env)
-    if (identity === undefined) {
-      throw new TypeVaultError('denied', 'no grant and no identity here (set TYPEVAULT_GRANT, or run typevault join)')
+  if (!(daemon.kind === 'current' && existsSync(layout.sessionFile))) {
+    const [source] =
+      daemon.kind === 'upgraded' || layout.scope !== 'local'
+        ? []
+        : await worktreeSessions(layout, env, readOwner(layout).signPublic)
+    const release = source === undefined ? daemon : await checkDaemonUpgrade(source, env, layout)
+    // Attachment sends only the vault path, so the source cannot start a session at this checkout's overrides.
+    const attached =
+      source !== undefined &&
+      release.kind === 'current' &&
+      !isSet(env['TYPEVAULT_RUN_DIR']) &&
+      !isSet(env['TYPEVAULT_STATE_DIR']) &&
+      (await shareWorktreeSession(layout, source))
+    if (!attached) {
+      const identity = readIdentity(env)
+      const canAsk = process.stdin.isTTY || passwordsFromStdin()
+      if (release.kind === 'upgraded') {
+        if (identity?.kind !== 'human' || !canAsk) throw lockedAfterUpgrade(release.reason)
+        note(`${release.reason}; live grants were revoked`)
+      }
+      if (identity === undefined) {
+        throw new TypeVaultError('denied', 'no grant and no identity here (set TYPEVAULT_GRANT, or run typevault join)')
+      }
+      if (identity.kind !== 'human' || !canAsk) throw new TypeVaultError('locked', LOCKED_MESSAGE)
+      unlockedWith = await unlockSession(env, passwords(), DEFAULT_SESSION_MS, purpose)
     }
-    const canAsk = process.stdin.isTTY || passwordsFromStdin()
-    if (identity.kind !== 'human' || !canAsk) throw new TypeVaultError('locked', LOCKED_MESSAGE)
-    unlockedWith = await unlockSession(env, passwords(), DEFAULT_SESSION_MS, purpose)
+    await ensureDaemon(layout, env)
   }
-  // A session daemon from another release fails here instead of misreading this CLI's requests.
-  await ensureDaemon(layout, env)
   const access = new LiveAccess(layout.agentSocket, readFileSync(layout.sessionFile, 'utf8').trim())
   return unlockedWith === undefined ? { access } : { access, unlockedWith }
 }
@@ -303,7 +315,7 @@ async function checkOwnerPin(layout: Layout, env: Env): Promise<void> {
 export async function inGlobalVault(env: Env, names: readonly string[]): Promise<readonly string[]> {
   if (names.length === 0 || wantsGlobal(env) || isSet(env['TYPEVAULT_GRANT'])) return []
   const layout = globalLayout(env)
-  if (!(await hasSession(layout))) return []
+  if (!existsSync(layout.sessionFile) || (await servingVersion(layout.agentSocket)) !== PACKAGE_VERSION) return []
   try {
     const access = new LiveAccess(layout.agentSocket, readFileSync(layout.sessionFile, 'utf8').trim())
     const held = new Set<string>((await access.list()).map((entry) => entry.name))

@@ -7,6 +7,7 @@ import { createIdentity, encodeMemberPublic, memberPublicOfIdentity } from '../c
 import { localLayout } from '../core/layout'
 import { ownerDoc, readOwner } from '../core/owner-trust'
 import { PACKAGE_VERSION } from '../core/version'
+import { ensureDaemon } from '../daemon/spawn'
 import {
   type Actor,
   actor,
@@ -180,9 +181,9 @@ it(
 )
 
 it(
-  'refuses a live grant through a daemon from an older release',
+  'tells an agent with only the agent socket to ask a human to lock on the host',
   async () => {
-    // given a daemon still running from before an upgrade: it answers pings without a version
+    // given an old daemon with only its agent socket visible (no daemon lock or control socket)
     const alice = actor('alice')
     await ok(alice, withPassword('init', '--name', 'alice'), line('a'))
     const older = Bun.serve({
@@ -195,15 +196,20 @@ it(
       },
     })
 
-    // when a grant without a machine key lists through it
-    const listed = await cli({ ...alice, TYPEVAULT_GRANT: 'tvl1.id.secret' }, ['ls', '--json']).finally(() =>
-      older.stop(true),
-    )
-
-    // then nothing is read through it, and stderr says how to replace it
-    expect({ code: listed.code, stdout: listed.stdout }).toEqual({ code: 1, stdout: '' })
-    expect(listed.stderr).toContain('daemon is from an older release')
-    expect(listed.stderr).toContain('typevault daemon stop')
+    try {
+      const agent = { ...alice, TYPEVAULT_GRANT: 'tvl1.id.secret' }
+      await expect(ensureDaemon(localLayout(join(project, '.typevault'), agent), agent)).rejects.toMatchObject({
+        code: 'locked',
+        message:
+          'typevault was upgraded from an older release: ask a human to run `typevault lock` and ' +
+          '`typevault unlock` on the host, then issue a fresh grant',
+      })
+      const listed = await cli(agent, ['ls', '--json'])
+      expect({ code: listed.code, stdout: listed.stdout }).toEqual({ code: 1, stdout: '' })
+      expect(listed.stderr).toContain('on the host, then issue a fresh grant')
+    } finally {
+      older.stop(true)
+    }
   },
   SCENARIO_MS,
 )
