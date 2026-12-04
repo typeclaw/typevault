@@ -1,8 +1,11 @@
 import { expect, it } from 'bun:test'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { createAdmin } from '../admin'
+import { localLayout } from '../core/layout'
 import { isLockHeld } from '../core/lock'
+import { isDaemonAlive } from '../daemon/client'
 import {
   actor,
   base,
@@ -133,6 +136,76 @@ it(
 
     // then the grant still reads
     await ok({ ...alice, TYPEVAULT_GRANT: token }, ['ls'])
+  },
+  SCENARIO_MS,
+)
+
+it(
+  'the SDK starts a cold local daemon despite a project version mismatch',
+  async () => {
+    // given a machine-owned project with a different installed version and no running daemon
+    const machine = actor('machine')
+    await ok(machine, ['init', '--name', 'machine', '--machine'])
+    const layout = localLayout(join(project, '.typevault'), machine)
+    const installed = join(project, 'node_modules', 'typevault')
+    mkdirSync(installed, { recursive: true })
+    writeFileSync(join(installed, 'package.json'), JSON.stringify({ version: '0.0.0-test' }))
+    expect(await isDaemonAlive(layout.agentSocket)).toBe(false)
+
+    // when the SDK lists grants from the project
+    const cwd = process.cwd()
+    process.chdir(project)
+    try {
+      const grants = await createAdmin({ global: false, env: machine }).list()
+
+      // then the cold start succeeds and the newly running daemon answers
+      expect(grants).toEqual([])
+      expect(await isDaemonAlive(layout.agentSocket)).toBe(true)
+    } finally {
+      process.chdir(cwd)
+    }
+  },
+  SCENARIO_MS,
+)
+
+it(
+  'lock stops the daemon and revokes live grants after the project changes version',
+  async () => {
+    // given a live grant and a project whose installed version changes while unlocked
+    const alice = await unlockedVault()
+    const token = await issueGrant(alice)
+    const layout = localLayout(join(project, '.typevault'), alice)
+    const installed = join(project, 'node_modules', 'typevault')
+    mkdirSync(installed, { recursive: true })
+    writeFileSync(join(installed, 'package.json'), JSON.stringify({ version: '0.0.0-test' }))
+
+    // when the owner locks the mismatched project
+    await ok(alice, ['lock'])
+
+    // then the daemon is stopped and the grant is still invalid after restoring a matching installation and unlocking
+    expect(await isDaemonAlive(layout.agentSocket)).toBe(false)
+    rmSync(installed, { recursive: true })
+    await ok(alice, withPassword('unlock'), line('a'))
+    expect(await fails({ ...alice, TYPEVAULT_GRANT: token }, ['ls'])).toContain('unknown grant')
+  },
+  SCENARIO_MS,
+)
+
+it(
+  'daemon status and stop remain available after the project changes version',
+  async () => {
+    // given an unlocked vault whose project now has a mismatched version
+    const alice = await unlockedVault()
+    const installed = join(project, 'node_modules', 'typevault')
+    mkdirSync(installed, { recursive: true })
+    writeFileSync(join(installed, 'package.json'), JSON.stringify({ version: '0.0.0-test' }))
+
+    // when the owner checks the daemon and stops it
+    expect((await ok(alice, ['daemon', 'status'])).stdout).not.toBe('not running\n')
+    await ok(alice, ['daemon', 'stop'])
+
+    // then status reports it stopped without starting it again
+    expect((await ok(alice, ['daemon', 'status'])).stdout).toBe('not running\n')
   },
   SCENARIO_MS,
 )

@@ -5,12 +5,13 @@ import { machineKeys } from '../../access/keys'
 import { parseTtl } from '../../access/scope'
 import { decodeSecretKey } from '../../core/crypto'
 import { TypeVaultError } from '../../core/errors'
-import { localLayout } from '../../core/layout'
-import { isDaemonAlive } from '../../daemon/client'
+import { LOCAL_VAULT_DIR, localLayout } from '../../core/layout'
+import { callDaemon, isDaemonAlive } from '../../daemon/client'
 import { startDaemon } from '../../daemon/daemon'
-import { ensureDaemon, restartDaemon, stopDaemon } from '../../daemon/spawn'
-import { adminCall, DEFAULT_SESSION_MS, layoutFrom } from '../context'
+import { ensureDaemon, INTERNAL_WORKER, restartDaemon, stopDaemon } from '../../daemon/spawn'
+import { DEFAULT_SESSION_MS, layoutFrom, wantsGlobal } from '../context'
 import { note, print, readStdin } from '../output'
+import { requireCurrentProjectVersion, requireProjectVersion } from '../project-version'
 
 const MAX_TIMER_MS = 2 ** 31 - 1
 
@@ -39,6 +40,14 @@ function promptPortOf(value: string | undefined): number | undefined {
   return port
 }
 
+function projectRootOf(vault: string): string {
+  const absolute = resolve(vault)
+  for (let dir = absolute; dirname(dir) !== dir; dir = dirname(dir)) {
+    if (basename(dir) === LOCAL_VAULT_DIR) return dirname(dir)
+  }
+  return dirname(absolute)
+}
+
 export const daemon = defineCommand({
   meta: { name: 'daemon', description: 'The background issuer (usually started automatically)' },
   subCommands: {
@@ -58,6 +67,13 @@ export const daemon = defineCommand({
       },
       async run({ args }) {
         const env = process.env
+        const worker = env[INTERNAL_WORKER] === '1'
+        // Consume the launcher marker before doing any work that could spawn another process.
+        delete env[INTERNAL_WORKER]
+        if (!worker) {
+          if (args.vault !== undefined) requireProjectVersion(projectRootOf(args.vault))
+          else if (!wantsGlobal(env)) requireCurrentProjectVersion(env, process.cwd())
+        }
         const promptPort = promptPortOf(env['TYPEVAULT_PROMPT_PORT'])
         const publicUrl = env['TYPEVAULT_PUBLIC_URL']
         const fromStdin = args['key-stdin'] === true
@@ -103,8 +119,10 @@ export const daemon = defineCommand({
       async run() {
         const layout = layoutFrom(process.env)
         if (!(await isDaemonAlive(layout.agentSocket))) return print('not running')
-        print(JSON.stringify(await adminCall(process.env, '/v1/status', {}, z.json()), null, 2))
+        const socket = layout.adminSocket(process.env['TYPEVAULT_CEILING'] ?? 'default')
+        print(JSON.stringify(await callDaemon(socket, '/v1/status', {}, z.json()), null, 2))
       },
     }),
   },
 })
+import { basename, dirname, resolve } from 'node:path'

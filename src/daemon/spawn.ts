@@ -23,6 +23,7 @@ const POLL_MS = 50
 const CLI = fileURLToPath(new URL('../cli/index.ts', import.meta.url))
 
 export const LOCKED_MESSAGE = 'the vault is locked: ask a human to run `typevault unlock`'
+export const INTERNAL_WORKER = 'TYPEVAULT_INTERNAL_WORKER'
 
 /**
  * Starts the daemon in the background if it isn't running, like gpg-agent. Only a machine member can start one
@@ -236,6 +237,7 @@ export async function startBackground(
   // An explicit state or run directory may be relative to this process's directory, which the child doesn't share.
   const childEnv = {
     ...env,
+    [INTERNAL_WORKER]: '1',
     XDG_CONFIG_HOME: dirname(configDir(env)),
     ...(isSet(env['TYPEVAULT_STATE_DIR']) ? { TYPEVAULT_STATE_DIR: layout.root } : {}),
     ...(isSet(env['TYPEVAULT_RUN_DIR']) ? { TYPEVAULT_RUN_DIR: layout.sockets } : {}),

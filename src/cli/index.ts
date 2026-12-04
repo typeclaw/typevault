@@ -9,7 +9,9 @@ import { get, ls, mv, otp, rm, set, whoami } from './commands/entries'
 import { audit, grant } from './commands/grant'
 import { identity, joinCommand, lock, member, passwd, touchId, unlock } from './commands/members'
 import { importCommand, redact, request, run, scrub } from './commands/run'
+import { wantsGlobal } from './context'
 import { readPasswordsFromStdin } from './password'
+import { requireCurrentProjectVersion, requireProjectVersion } from './project-version'
 import { commandIs, commandPath } from './requester'
 
 const main = defineCommand({
@@ -63,14 +65,29 @@ if (argv.slice(0, split).some(isGlobalFlag)) process.env['TYPEVAULT_GLOBAL'] = '
 if (argv.slice(0, split).includes(PASSWORD_STDIN)) readPasswordsFromStdin()
 const ownArgs = argv.slice(0, split).filter((arg) => !isGlobalFlag(arg) && arg !== PASSWORD_STDIN)
 const rawArgs = [...ownArgs, ...argv.slice(split)]
-commandIs(commandPath(main, rawArgs))
+const command = commandPath(main, rawArgs)
+commandIs(command)
 const wantsUsage = ownArgs.length === 0 || ownArgs.some((arg) => arg === '--help' || arg === '-h')
 const wantsVersion = ownArgs.length === 1 && (ownArgs[0] === '--version' || ownArgs[0] === '-v')
+
+function checkProjectVersion(): void {
+  const [name, subcommand] = command.words
+  if (name === undefined || name === 'lock' || name === 'touch-id' || (name === 'identity' && subcommand !== 'restore'))
+    return
+  // Stop and status never start a daemon. Run checks the vault selected by its own parsed arguments.
+  if (name === 'daemon' && (subcommand === 'stop' || subcommand === 'status' || subcommand === 'run')) return
+  const env = process.env
+  if (wantsGlobal(env)) return
+  const cwd = process.cwd()
+  if (name === 'init') return requireProjectVersion(cwd)
+  requireCurrentProjectVersion(env, cwd)
+}
 
 if (wantsUsage || wantsVersion) {
   await runMain(main, { rawArgs: ownArgs })
 } else {
   try {
+    checkProjectVersion()
     // no-excuse-ok: catch (top-level CLI boundary turns typed errors into a one-line message)
     await runCommand(main, { rawArgs })
   } catch (error) {
