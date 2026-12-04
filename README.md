@@ -50,6 +50,8 @@ typevault whoami                                 # live grant, sealed grant, unl
 
 Commands use one named vault in the nearest project, or under `~/.typevault/` with `-g`. The name is `default` unless you select another with `--vault <name>`, `TYPEVAULT_VAULT`, or a grant. Use `typevault vault add ops` to create a separate vault, `typevault vault ls` to list vaults, and `typevault vault rm ops --yes` to remove it.
 
+To attach an existing vault instead, run `typevault vault add ops git+ssh://git@example.com/team/vault.git` (`git+https://` also works). Projects using the same URL share a local mirror and unlock. Cached reads work offline; writes must reach the remote. The daemon uses the host’s Git credentials, not the agent’s. A remote can withhold an update even though it cannot replay a revision below the mirror’s recorded revision. See [remote vaults](docs/vaults-and-members.md#remote-vaults) for fetch timing and trust.
+
 **Upgrading a shared repo?** Upgrade every client before pulling the new layout. The first command locks any still-running older daemon and moves the root vault’s files into `vaults/default/`; review and commit the moves.
 
 ## How it works
