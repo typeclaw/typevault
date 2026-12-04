@@ -1,3 +1,4 @@
+import { grantAt } from '../access/grant-vault'
 import { parseTtl } from '../access/scope'
 import { issueSealedGrant } from '../access/sealed'
 import { appendAudit, readAudit } from '../audit/log'
@@ -50,6 +51,7 @@ export function adminRoutes(context: DaemonContext, ceiling: Ceiling): Readonly<
       }),
     '/v1/grant': async (request) => {
       const body = await parseBody(request, GrantBody)
+      const routed = (token: string) => (context.vault.layout.remote && body.vault ? grantAt(token, body.vault) : token)
       checkCeiling(context, await currentTier(context, ceiling), body.tiers)
       const ttlMs = parseTtl(body.ttl)
       if (body.sealed) {
@@ -59,7 +61,7 @@ export function adminRoutes(context: DaemonContext, ceiling: Ceiling): Readonly<
           ttlMs,
           label: body.label,
         })
-        return json({ token })
+        return json({ token: routed(token) })
       }
       const { token, record } = context.grants.issue({
         tiers: body.tiers,
@@ -79,7 +81,7 @@ export function adminRoutes(context: DaemonContext, ceiling: Ceiling): Readonly<
         },
         context.vault.anchorsFile,
       )
-      return json({ token, id: record.id, exp: record.exp })
+      return json({ token: routed(token), id: record.id, exp: record.exp })
     },
     '/v1/grants': async () => json(context.grants.list().filter(ownedBy(ceiling, await currentTier(context, ceiling)))),
     '/v1/revoke': async (request) => {

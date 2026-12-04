@@ -15,16 +15,20 @@ import { type EntryValue, toValue, writtenFromAbove } from './types'
 
 const PREFIX = 'tvg1:'
 
-const BundleSchema = z.object({
-  v: z.literal(1),
-  id: z.string(),
-  label: z.string(),
-  tiers: z.array(z.string()),
-  only: z.array(z.string()),
-  exp: z.iso.datetime(),
-  entries: z.array(EntryValueSchema),
-  write: z.object({ signSecret: z.string(), cert: CertSchema }),
-})
+const BundleSchema = z
+  .object({
+    v: z.literal(1),
+    id: z.string(),
+    label: z.string(),
+    tiers: z.array(z.string()),
+    only: z.array(z.string()),
+    exp: z.iso.datetime(),
+    entries: z.array(EntryValueSchema),
+    signatures: z.record(z.string(), z.string()).optional(),
+    remote: z.string().optional(),
+    write: z.object({ signSecret: z.string(), cert: CertSchema }).optional(),
+  })
+  .refine((bundle) => (bundle.remote === undefined ? bundle.write !== undefined : bundle.write === undefined))
 
 export type SealedBundle = {
   readonly id: string
@@ -32,7 +36,9 @@ export type SealedBundle = {
   readonly scope: GrantScope
   readonly exp: string
   readonly entries: readonly EntryValue[]
-  readonly write: z.infer<typeof BundleSchema>['write']
+  readonly signatures?: Readonly<Record<string, string>> | undefined
+  readonly remote?: string | undefined
+  readonly write?: z.infer<typeof BundleSchema>['write']
 }
 
 export type SealedRequest = GrantScope & { readonly ttlMs: number; readonly label: string }
@@ -47,29 +53,32 @@ export async function issueSealedGrant(vault: Vault, request: SealedRequest): Pr
   const chain = [{ tiers: request.tiers, only: request.only }]
   const { entries } = await vault.scan()
   const allowed = entries.filter((entry) => allowsEntry(chain, vault.state, entry.envelope.tier, entry.payload.name))
-  const granted = [...Map.groupBy(allowed, (entry) => entry.payload.name).values()]
-    .flatMap((copies) => resolveName(vault.state.tiers, copies) ?? [])
-    .map((entry) => ({
-      ...toValue(entry.envelope.tier, entry.envelope.id, entry.envelope.rev, entry.payload),
-      trustedWriter: writtenFromAbove(entry.envelope.signer, vault.state, request.tiers),
-    }))
+  const copies = [...Map.groupBy(allowed, (entry) => entry.payload.name).values()].flatMap(
+    (copies) => resolveName(vault.state.tiers, copies) ?? [],
+  )
+  const granted = copies.map((entry) => ({
+    ...toValue(entry.envelope.tier, entry.envelope.id, entry.envelope.rev, entry.payload),
+    trustedWriter: writtenFromAbove(entry.envelope.signer, vault.state, request.tiers),
+  }))
   const id = randomHex(8)
   const exp = new Date(Date.now() + request.ttlMs).toISOString()
-  const signing = generateSigningKey()
-  const cert = issueCert(
-    {
-      signPublic: signing.signPublic,
-      tiers: [...request.tiers],
-      only: [...request.only],
-      ids: granted.map((value) => value.id),
-      exp,
-    },
-    signerOf(issuer),
-  )
-  const bundle = { v: 1, id, label: request.label, tiers: request.tiers, only: request.only, exp, entries: granted }
-  const write = { signSecret: toBase64(signing.signSecret), cert }
+  const bundle = {
+    v: 1,
+    id,
+    label: request.label,
+    tiers: request.tiers,
+    only: request.only,
+    exp,
+    entries: granted,
+    ...(vault.layout.remote
+      ? {
+          remote: vault.layout.remote.url,
+          signatures: Object.fromEntries(copies.map(({ envelope }) => [envelope.id, envelope.sig])),
+        }
+      : { write: issueWrite(issuer, request, granted, exp) }),
+  }
   const identity = await generateX25519Identity()
-  const sealed = await seal([await identityToRecipient(identity)], utf8(JSON.stringify({ ...bundle, write })))
+  const sealed = await seal([await identityToRecipient(identity)], utf8(JSON.stringify(bundle)))
   await appendAudit(
     vault.layout,
     {
@@ -83,6 +92,21 @@ export async function issueSealedGrant(vault: Vault, request: SealedRequest): Pr
     vault.anchorsFile,
   )
   return `${PREFIX}${toBase64Url(utf8(identity))}.${toBase64Url(sealed)}${vaultSuffix(vault.layout.name)}`
+}
+
+function issueWrite(issuer: SecretKey, request: SealedRequest, entries: readonly EntryValue[], exp: string) {
+  const signing = generateSigningKey()
+  const cert = issueCert(
+    {
+      signPublic: signing.signPublic,
+      tiers: [...request.tiers],
+      only: [...request.only],
+      ids: entries.map((value) => value.id),
+      exp,
+    },
+    signerOf(issuer),
+  )
+  return { signSecret: toBase64(signing.signSecret), cert }
 }
 
 /** The key of a tier this member holds that reaches every one of `tiers`, to sign the grant's certificate. */
@@ -119,4 +143,8 @@ export async function readSealedGrant(raw: string): Promise<SealedBundle> {
   }
 }
 
-export const sealedSigningSecret = (bundle: SealedBundle): Uint8Array => fromBase64(bundle.write.signSecret)
+export function sealedSigner(bundle: SealedBundle) {
+  if (!bundle.write || bundle.remote !== undefined)
+    throw new TypeVaultError('denied', 'writes to a remote vault need a live grant')
+  return { ref: { kind: 'cert' as const, cert: bundle.write.cert }, signSecret: fromBase64(bundle.write.signSecret) }
+}

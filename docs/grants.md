@@ -11,7 +11,9 @@ Live and sealed grants, ceilings, asking a human for a secret, and SDK options.
 | TTL / revocation | enforced / instant            | advisory / impossible          |
 | Use for          | laptops, containers, typeclaw | CI, one-shot containers        |
 
-A sealed grant can write, within its tiers and `--only`, until its certificate expires by the **reader's** clock. It replaces only the entries it was issued with and the ones it wrote itself; writing a name added after it was issued adds a second copy for `doctor` to settle.
+On a **remote vault**, live grants read and write through the host daemon. A sealed grant contains no signing key or write certificate and never fetches or pushes. Select the issuing remote: each bundled value must still match the exact signed envelope in its mirror, even if a replacement has the same revision number. Reissue a grant that lacks that binding. If no mirror exists, have a human run `typevault unlock` once; for writes, use a live grant. Local sealed grants still support reads without a vault directory.
+
+On a **local vault**, a sealed grant can write, within its tiers and `--only`, until its certificate expires by the **reader's** clock. It replaces only the entries it was issued with and the ones it wrote itself; writing a name added after it was issued adds a second copy for `doctor` to settle.
 A daemon (every minute) or `typevault doctor --fix` adopts those writes by re-signing them. Writes nobody adopts
 before expiry stop being trusted, and `doctor --fix` lists them. The holder keeps the signing key and picks each write's
 timestamp, so nothing proves such a write came before the expiry. `doctor --fix` lists each one with its revision,

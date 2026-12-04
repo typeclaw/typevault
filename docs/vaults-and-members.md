@@ -50,6 +50,24 @@ Then run `typevault init`. Without an explicit state directory, `init` stops thi
 runtime state (grants, session, revision marks), which belonged to the old vault, and pins the new owner key. The pin
 stays keyed by path, so a vault whose `owner.json` is swapped through git is still refused: only `init` re-pins.
 
+### Remote vaults
+
+Use `typevault vault add <name> <url>` to attach a Git repository whose checked-out branch contains **one vault at its root** (`owner.json`, the signed manifests, encrypted entries and key wraps). Use `default` instead of running `init` for a remote default, or use `-g` for a global name. Only `git+ssh://` and `git+https://` are supported. Use a trusted URL for the first fetch: TypeVault derives the pin from the owner it finds, not from a command-line argument. Commit the resulting `vaults/<name>/remote.json` in your project.
+
+TypeVault fetches on unlock, before owner commands and writes, once with a short timeout on a named read miss, and approximately every five minutes during an unlocked session. Revoking a live grant uses the local ceiling and works offline. Otherwise reads use the mirror. Writes publish immediately. A rejected push retries disjoint changes; if a newer signed entry would displace a requested write, or manifests conflict, the whole operation fails without publishing any of it. Offline writes fail rather than queue. Due audit checkpoints travel with the next published write, so a cached read never has to push.
+
+Git runs in a TypeVault-owned mirror under `$XDG_CONFIG_HOME/typevault/remotes/` (normally `~/.config/typevault/remotes/`), not in the project. Use the same URL spelling in each project to share the mirror, daemon and unlock. Configure SSH (including the host key and SSH agent) or an HTTPS Git credential helper on the host; do not put secrets in the URL or mount host credentials into an agent. Git uses the configured commit name and email, falling back to `TypeVault <typevault@localhost>`. `vault ls` includes the URL and last successful sync. `vault rm <name> --yes` removes only the pointer: it does not delete the shared cache, end another project's session, or delete anything upstream.
+
+Before moving to a fetched tip, TypeVault verifies owner handovers, signatures and locally remembered revisions. A valid handover carries the pin forward; an unrelated owner is refused. A history rewrite with valid content can be followed. **Withholding is different from rollback:** revision marks detect older revisions already superseded on this machine, but cannot tell that the remote is hiding a newer update (including a member removal).
+
+A [sealed grant](grants.md) needs a mirror already present here. It never runs Git and cannot write a remote vault. Use a live grant for current values or writes.
+
+Remote vaults do not automatically refresh OAuth tokens: when a token needs refreshing, refresh it yourself and set the entry again. Local vaults still refresh automatically.
+
+Deleting a remote entry publishes its removal, but restoring the deleted revision upstream is not yet refused by mirrors (see #158).
+
+If a push is acknowledged but updating the local mirror fails, the write is committed. Do not replay it; the next fetch refreshes the mirror. If the connection drops before acknowledgment, TypeVault checks the remote tip. If that check also fails, it leaves the mirror unchanged and reports an **unknown push outcome**: reconnect and check before retrying. `doctor --fix` does not edit managed mirrors; repair the source vault instead.
+
 ### Upgrading an existing checkout
 
 Upgrade every client, including CI, before pulling a migrated repository: older releases cannot read the new layout. The first command in a root-layout checkout moves the committed vault into `vaults/default/`. If an older daemon is still running, the command locks it first, ending its sessions and live grants. TypeVault carries the checkout’s trust pin, revision marks, audit log and anchors forward; it never stages the moves. Review them and commit them together. An interrupted move resumes on the next command. If the checkout is read-only, run `typevault unlock` from a writable checkout to upgrade it.

@@ -55,8 +55,10 @@ export class GrantStore {
   #records: GrantRecord[]
 
   readonly #vault: string
+  readonly #remote: boolean
 
-  constructor(path: string, vault = 'default') {
+  constructor(path: string, vault = 'default', remote = false) {
+    this.#remote = remote
     this.#vault = vault
     this.#path = path
     this.#records = existsSync(path) ? readJsonFile(path, z.array(RecordSchema)) : []
@@ -105,7 +107,7 @@ export class GrantStore {
     const record = this.#records.find((r) => r.id === id)
     if (
       prefix !== PREFIX ||
-      vault !== this.#vault ||
+      (!this.#remote && vault !== this.#vault) ||
       extra !== undefined ||
       secret === undefined ||
       record === undefined ||

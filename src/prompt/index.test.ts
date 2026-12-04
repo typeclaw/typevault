@@ -1,7 +1,8 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 
 import { TypeVaultError } from '../core/errors'
+import { PUBLISH_BUDGET_MS } from '../core/publication'
 import { startPromptServer, type PromptServer, type PromptView } from './index'
 
 let server: PromptServer | undefined
@@ -33,6 +34,17 @@ async function fixture() {
   )
   return { server, handle, outcome }
 }
+
+test('browser prompt listener allows a full publish budget before timing out', async () => {
+  const serve = spyOn(Bun, 'serve')
+  try {
+    server = await startPromptServer()
+    const options = serve.mock.calls[0]?.[0]
+    expect((options?.idleTimeout ?? 0) * 1000).toBeGreaterThan(PUBLISH_BUDGET_MS)
+  } finally {
+    serve.mockRestore()
+  }
+})
 
 test('bind failures identify the address, system code and port setting (#53)', async () => {
   const other = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('other') })

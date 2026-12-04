@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 
+import { grantAt, grantVault } from '../access/grant-vault'
 import { parseTtl } from '../access/scope'
 import { ScopedVault } from '../access/scoped'
 import { appendAudit } from '../audit/log'
@@ -231,7 +232,10 @@ export function agentRoutes(context: DaemonContext): Readonly<Record<string, Han
         },
         context.vault.anchorsFile,
       )
-      return json({ token: issued.token, id: record.id, exp: record.exp })
+      const token = context.vault.layout.remote
+        ? grantAt(issued.token, grantVault(bearer(request), undefined))
+        : issued.token
+      return json({ token, id: record.id, exp: record.exp })
     },
     '/v1/request': (request) => openRequest(context, request, false),
     // Its own route, not a flag on /v1/request: a daemon that predates it answers 404 instead of quietly storing it.

@@ -102,7 +102,7 @@ const siblingLayout = (vault: string, env: Env, name: string): Layout =>
 
 /** This vault in the repository's other worktrees, where a session is unlocked: one unlock serves them all. */
 export async function worktreeSessions(layout: Layout, env: Env, signPublic?: string): Promise<readonly Layout[]> {
-  if (layout.scope !== 'local') return []
+  if (layout.scope !== 'local' || layout.remote) return []
   const sessions: Layout[] = []
   for (const vault of await worktreeVaults(layout.vault)) {
     const worktree = siblingLayout(vault, env, layout.name)
@@ -138,7 +138,7 @@ export async function lockVault(
     }
   }
   const own = ownerKeys(layout)
-  const vaults = layout.scope === 'local' ? await worktreeVaults(layout.vault) : []
+  const vaults = layout.scope === 'local' && !layout.remote ? await worktreeVaults(layout.vault) : []
   // A source worktree can trigger the lock, but the selected checkout still owns the caller's overrides.
   const selectedVault = selected === layout ? undefined : realpathSync(selected.vault)
   // A grant issued in a worktree outlives its daemon, so this vault's worktrees all count, running or not.

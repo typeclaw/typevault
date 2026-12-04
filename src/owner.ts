@@ -114,9 +114,9 @@ export async function initVault(
  */
 export async function openVault(options: VaultLocation & { readonly key: string }): Promise<OwnerVault> {
   const env = envOf(options)
-  const layout = localLayout(options.dir, env)
-  await migrateVault(layout, env)
-  if (options.vault !== undefined || existsSync(layout.vault)) requireLocal(layout)
+  const selected = localLayout(options.dir, env)
+  await migrateVault(selected, env)
+  const layout = options.vault !== undefined || existsSync(selected.vault) ? requireLocal(selected, env) : selected
   if (!existsSync(layout.ownerFile)) throw new TypeVaultError('no_vault', `no vault at ${options.dir}`)
   const key = decodeSecretKey(options.key)
   if (key.role.kind !== 'member') throw new TypeVaultError('invalid', 'the key must be a member key')
@@ -159,6 +159,10 @@ export async function openVault(options: VaultLocation & { readonly key: string 
 function envOf(location: VaultLocation): Readonly<Record<string, string | undefined>> {
   if (location.stateDir === '') throw new TypeVaultError('invalid', 'stateDir is required')
   return {
+    HOME: process.env['HOME'],
+    XDG_CONFIG_HOME: process.env['XDG_CONFIG_HOME'],
+    NODE_ENV: process.env['NODE_ENV'],
+    TYPEVAULT_TEST_FILE_REMOTE: process.env['TYPEVAULT_TEST_FILE_REMOTE'],
     TYPEVAULT_STATE_DIR: location.stateDir,
     ...(location.vault === undefined ? {} : { TYPEVAULT_VAULT: location.vault }),
     ...(location.runDir === undefined ? {} : { TYPEVAULT_RUN_DIR: location.runDir }),

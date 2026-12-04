@@ -2,7 +2,7 @@ import { expect, it, setSystemTime } from 'bun:test'
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { issueSealedGrant, readSealedGrant, sealedSigningSecret } from '../../access/sealed'
+import { issueSealedGrant, readSealedGrant, sealedSigner } from '../../access/sealed'
 import { Admin } from '../../core/admin'
 import { createIdentity, writeIdentity } from '../../core/identity'
 import { founderOf, initGlobalVault } from '../../core/init'
@@ -123,7 +123,7 @@ it.each(['github/late', 'TYPEVAULT://GitHub/Late', 'typevault://github/late'])(
       const bundle = await readSealedGrant(await issueSealedGrant(vault, grant))
       await vault.put(
         { name: parseEntryName('github/late'), fields: { key: { type: 'secret', value: 'x' } }, tier: 'member' },
-        { ref: { kind: 'cert', cert: bundle.write.cert }, signSecret: sealedSigningSecret(bundle) },
+        sealedSigner(bundle),
       )
     } finally {
       setSystemTime()

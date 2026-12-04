@@ -4,7 +4,7 @@ import { signerOf } from './entries'
 import { TypeVaultError } from './errors'
 import { decodeMemberPublic } from './identity'
 import { ownerWrapPath, wrapPath } from './keyring'
-import { withLock } from './lock'
+import { postPublish } from './publication'
 import { rotateOwner, rotateTiers } from './rotate'
 import {
   ceilingsDoc,
@@ -19,7 +19,7 @@ import {
   signersDoc,
   type VaultState,
 } from './state'
-import { commitTxn, MarkedCommitted, recoverTxns, Txn } from './txn'
+import { MarkedCommitted, recoverTxns, Txn } from './txn'
 import type { Vault } from './vault'
 
 export type NewMember = PublicKey & {
@@ -72,6 +72,7 @@ export class CommittedChange extends Error {
 export class Admin {
   readonly #vault: Vault
   readonly #owner: SecretKey
+  reloaded = true
 
   constructor(vault: Vault) {
     const owner = vault.keyring.owner
@@ -81,12 +82,15 @@ export class Admin {
   }
 
   #mutate<T>(build: (state: VaultState, txn: Txn) => Promise<T>): Promise<T> {
-    return withLock(this.#vault.layout.lockFile, 'exclusive', async () => {
+    return this.#vault.write(async () => {
       this.#vault.refresh()
       const txn = new Txn()
       const result = await build(this.#vault.state, txn)
       try {
-        commitTxn(this.#vault.layout, txn)
+        if (!(await this.#vault.commit(txn))) {
+          this.reloaded = false
+          return result
+        }
       } catch (error) {
         if (!(error instanceof MarkedCommitted)) throw error
         // Committed by its marker: rolling it forward now confirms it; failing that, its outcome is uncertain, never a failure.
@@ -97,7 +101,7 @@ export class Admin {
         }
       }
       try {
-        this.#vault.reload()
+        this.reloaded = await postPublish('owner state reload', () => this.#vault.reload())
       } catch (error) {
         throw new CommittedChange(result, error)
       }
@@ -319,7 +323,11 @@ export type AdminResult = {
   readonly reloaded: boolean
 }
 
-export const runAdminOp = (vault: Vault, request: AdminOp): Promise<AdminResult> => dispatch(new Admin(vault), request)
+export async function runAdminOp(vault: Vault, request: AdminOp): Promise<AdminResult> {
+  const admin = new Admin(vault)
+  const result = await dispatch(admin, request)
+  return admin.reloaded ? result : { ...result, reloaded: false }
+}
 
 /**
  * A change's own result, also when it committed but the vault couldn't be reloaded after it. Every Admin method returns

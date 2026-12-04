@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
 import { randomHex, type SecretKey } from './crypto'
@@ -16,16 +16,17 @@ import {
   verifyEnvelope,
 } from './entries'
 import { TypeVaultError } from './errors'
-import { assertNoSymlinks, atomicWrite, fsyncDir } from './fsx'
+import { assertNoSymlinks } from './fsx'
 import { refuseForeignDaemon } from './holder'
 import { heldMembers, Keyring, unwrapOwner } from './keyring'
 import type { Layout } from './layout'
 import { withLock } from './lock'
 import type { EntryName, Field } from './naming'
 import type { EntryPayload } from './payload'
+import { fetchMirror, publish, writeSnapshot } from './remote'
 import { RevisionMarks } from './revisions'
 import { type Tiers, loadState, reach, type VaultState } from './state'
-import { commitTxn, recoverTxns, Txn } from './txn'
+import { recoverTxns, Txn } from './txn'
 
 export type StoredEntry = { readonly envelope: Envelope; readonly payload: EntryPayload }
 export type ScanProblem = { readonly file: string; readonly reason: string }
@@ -163,6 +164,53 @@ export class Vault {
     return this.#state
   }
 
+  write<T>(fn: () => Promise<T>): Promise<T> {
+    return writeSnapshot(this.layout, this.#env, fn)
+  }
+
+  commit(txn: Txn): Promise<boolean> {
+    return publish(this.layout, txn, this.#env)
+  }
+
+  #commitEntries(
+    txn: Txn,
+    targets: readonly { name: EntryName; id: string }[],
+    options: PutOptions = {},
+  ): Promise<boolean> {
+    return publish(this.layout, txn, this.#env, async (stage, changed) => {
+      // Names are encrypted. Check the validated tip with the writer's keys, before applying any draft.
+      const candidate = await Vault.open(stage, this.#keys, this.#env)
+      const { entries, problems } = await candidate.scan()
+      if (problems.some(({ file }) => changed.has(`entries/${file}`)))
+        throw new TypeVaultError('conflict', 'cannot check a changed remote entry; nothing was published')
+      for (const { name, id } of targets) {
+        const copies = entries.filter((entry) => entry.payload.name === name)
+        if (copies.some(({ envelope: e }) => e.id !== id && changed.has(`entries/${e.id}.json`)))
+          throw new TypeVaultError('conflict', `${name} was claimed by another readable entry`)
+        if (options.ifRev === undefined && options.ifId === undefined && !options.allows) continue
+        const current = options.copy ? copyIn(copies, name, options.copy) : resolveName(candidate.state.tiers, copies)
+        if (
+          (options.ifRev !== undefined && options.ifRev !== (current?.envelope.rev ?? 0)) ||
+          (options.ifId !== undefined && options.ifId !== current?.envelope.id) ||
+          (current && options.allows && !options.allows(current, copies))
+        )
+          throw new TypeVaultError('conflict', `${name} no longer matches the requested write precondition`)
+      }
+    })
+  }
+
+  async fetchOnMiss(): Promise<boolean> {
+    const remote = this.layout.remote
+    if (!remote) return false
+    try {
+      await fetchMirror(this.layout, remote.url, this.#env, 1_500)
+    } catch (error) {
+      if (error instanceof TypeVaultError && error.code === 'unavailable') return false
+      throw error
+    }
+    return true
+  }
+
   /** The audit anchors file this vault's validated state names: the only one its audit writes checkpoint to. */
   get anchorsFile(): string {
     return this.layout.anchorsFileFor(this.#state.origin)
@@ -250,12 +298,6 @@ export class Vault {
     })
   }
 
-  #tombstone(id: string): void {
-    const marks = new RevisionMarks(this.layout.revisionsFile)
-    marks.tombstone(id)
-    marks.save()
-  }
-
   /** The entry `name` resolves to among the readable ones (see `resolveName`). */
   async find(name: EntryName): Promise<StoredEntry | undefined> {
     const { entries } = await this.scan()
@@ -314,7 +356,7 @@ export class Vault {
    * `base` stands in for the current entry when this process can't read it.
    */
   put(input: EntryInput, signer: SignerContext, options: PutOptions = {}): Promise<StoredEntry> {
-    return withLock(this.layout.lockFile, 'exclusive', async () => {
+    return this.write(async () => {
       const copies =
         options.copy === undefined && options.allows === undefined ? undefined : await this.#copies(input.name)
       const found =
@@ -332,14 +374,12 @@ export class Vault {
         throw new TypeVaultError('not_found', `no entry named ${input.name}`)
       }
       const stored = await this.#draft(input, found, options, signer)
-      atomicWrite(
-        join(this.layout.entries, `${stored.envelope.id}.json`),
-        `${JSON.stringify(stored.envelope, null, 2)}\n`,
-      )
+      const txn = new Txn().put(`entries/${stored.envelope.id}.json`, `${JSON.stringify(stored.envelope, null, 2)}\n`)
       // A certificate may only replace the files it was issued with, never delete another one.
       if (found !== undefined && found.envelope.id !== stored.envelope.id && signer.ref.kind !== 'cert') {
-        this.#unlink(found.envelope.id)
+        txn.remove(`entries/${found.envelope.id}.json`)
       }
+      await this.#commitEntries(txn, [{ name: input.name, ...stored.envelope }], options)
       return stored
     })
   }
@@ -354,11 +394,10 @@ export class Vault {
     signerFor: (tier: string) => Promise<SignerContext>,
     allows: (found: StoredEntry) => boolean = () => true,
   ): Promise<readonly StoredEntry[]> {
-    return withLock(this.layout.lockFile, 'exclusive', async () => {
+    return this.write(async () => {
       const { entries } = await this.scan()
       const txn = new Txn()
       const stored: StoredEntry[] = []
-      const retiered: string[] = []
       const byName = (name: EntryName) =>
         resolveName(
           this.#state.tiers,
@@ -398,42 +437,42 @@ export class Vault {
         txn.put(`entries/${entry.envelope.id}.json`, `${JSON.stringify(entry.envelope, null, 2)}\n`)
         if (found !== undefined && found.envelope.id !== entry.envelope.id && signer.ref.kind !== 'cert') {
           txn.remove(`entries/${found.envelope.id}.json`)
-          retiered.push(found.envelope.id)
         }
         stored.push(entry)
       }
-      commitTxn(this.layout, txn)
-      for (const id of retiered) this.#tombstone(id)
+      await this.#commitEntries(
+        txn,
+        stored.map(({ envelope, payload }) => ({ name: payload.name, ...envelope })),
+      )
       return stored
     })
   }
 
   /** Removes the entry `name` resolves to, or the copy in `tier` (how a cross-tier conflict is settled). */
   remove(name: EntryName, tier?: string): Promise<StoredEntry> {
-    return withLock(this.layout.lockFile, 'exclusive', async () => {
+    return this.write(async () => {
       const existing =
         tier === undefined
           ? await this.find(name)
           : (await this.scan()).entries.find((entry) => entry.payload.name === name && entry.envelope.tier === tier)
       if (existing === undefined) throw new TypeVaultError('not_found', `no entry named ${name}`)
-      rmSync(join(this.layout.entries, `${existing.envelope.id}.json`))
-      fsyncDir(this.layout.entries)
-      this.#tombstone(existing.envelope.id)
+      await this.commit(new Txn().remove(`entries/${existing.envelope.id}.json`))
       return existing
     })
   }
 
   /** Stores a payload encrypted elsewhere under `name`, replacing any entry of that name. */
   putCiphertext(name: EntryName, tier: string, ciphertext: Uint8Array, signer: SignerContext): Promise<Envelope> {
-    return withLock(this.layout.lockFile, 'exclusive', async () => {
+    return this.write(async () => {
       const existing = await this.find(name)
       const id = entryIdIn(signer.ref, tier, name, existing?.envelope.id)
       const draft = { id, tier, rev: (existing?.envelope.rev ?? 0) + 1 }
       const envelope = signCiphertext({ ...draft, at: new Date().toISOString() }, ciphertext, this.#state, signer)
-      atomicWrite(join(this.layout.entries, `${envelope.id}.json`), `${JSON.stringify(envelope, null, 2)}\n`)
+      const txn = new Txn().put(`entries/${envelope.id}.json`, `${JSON.stringify(envelope, null, 2)}\n`)
       if (existing !== undefined && existing.envelope.id !== envelope.id && signer.ref.kind !== 'cert') {
-        this.#unlink(existing.envelope.id)
+        txn.remove(`entries/${existing.envelope.id}.json`)
       }
+      await this.#commitEntries(txn, [{ name, id }])
       return envelope
     })
   }
@@ -443,7 +482,7 @@ export class Vault {
    * `allows` judges the verified envelope under the lock; the file stays unless it returns true.
    */
   removeById(id: string, allows: (envelope: Envelope) => boolean): Promise<void> {
-    return withLock(this.layout.lockFile, 'exclusive', async () => {
+    return this.write(async () => {
       if (!EnvelopeSchema.shape.id.safeParse(id).success) throw new TypeVaultError('invalid', 'invalid entry id')
       this.refresh()
       const path = join(this.layout.entries, `${id}.json`)
@@ -453,18 +492,12 @@ export class Vault {
         throw new TypeVaultError('denied', 'refusing to remove an entry file that does not verify')
       }
       if (!allows(parsed.data)) throw new TypeVaultError('denied', 'this grant cannot remove that entry')
-      this.#unlink(id)
+      await this.commit(new Txn().remove(`entries/${id}.json`))
     })
   }
 
-  #unlink(id: string): void {
-    rmSync(join(this.layout.entries, `${id}.json`))
-    fsyncDir(this.layout.entries)
-    this.#tombstone(id)
-  }
-
   move(from: EntryName, to: EntryName, signer: SignerContext): Promise<StoredEntry> {
-    return withLock(this.layout.lockFile, 'exclusive', async () => {
+    return this.write(async () => {
       const existing = await this.find(from)
       if (existing === undefined) throw new TypeVaultError('not_found', `no entry named ${from}`)
       if ((await this.find(to)) !== undefined) throw new TypeVaultError('conflict', `${to} already exists`)
@@ -473,8 +506,12 @@ export class Vault {
       // A fresh id: a grant issued for the old name lists the old one, and must not follow the entry to its new name.
       const draft = { id: entryIdIn(signer.ref, tier, to, undefined), tier, rev: existing.envelope.rev + 1 }
       const envelope = await sealEntry({ ...draft, at: new Date().toISOString(), payload }, this.#state, signer)
-      atomicWrite(join(this.layout.entries, `${envelope.id}.json`), `${JSON.stringify(envelope, null, 2)}\n`)
-      this.#unlink(existing.envelope.id)
+      await this.#commitEntries(
+        new Txn()
+          .put(`entries/${envelope.id}.json`, `${JSON.stringify(envelope, null, 2)}\n`)
+          .remove(`entries/${existing.envelope.id}.json`),
+        [{ name: to, id: envelope.id }],
+      )
       return { envelope, payload }
     })
   }

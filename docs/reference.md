@@ -45,7 +45,7 @@ $TYPEVAULT_STATE_DIR/   # when set: the same contents as checkouts/<id>/, in pla
 $TYPEVAULT_RUN_DIR/     # when set: the sockets, instead of run/
 ```
 
-`vault add <name>` creates a local vault; `vault ls` reports name, kind and lock state. `vault rm <name> --yes` locks it and removes its directory. A directory containing only `remote.json` is listed as remote but cannot be selected in this release. See [Vaults and members](vaults-and-members.md) for the upgrade procedure.
+`vault add <name>` creates a local vault. `vault add <name> <url>` attaches a remote (`git+ssh://` or `git+https://`) and derives its owner pin on first fetch. `vault ls` reports name, kind, lock state, URL and last sync. `vault rm <name> --yes` locks and removes a local vault, or removes a remote pointer while retaining its shared cache. See [Remote vaults](vaults-and-members.md#remote-vaults) for fetch timing, credentials, offline reads, push conflicts and the withheld-updates gap.
 
 ## Known limits
 

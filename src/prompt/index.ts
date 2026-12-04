@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 
 import { TypeVaultError } from '../core/errors'
+import { PUBLISH_IDLE_SECONDS } from '../core/publication'
 import { pageAssets, promptPage, expiredPage, rejectedPage } from './page'
 import type { PromptHandle, PromptServer, PromptView } from './types'
 
@@ -71,6 +72,7 @@ export async function startPromptServer(
     server = Bun.serve({
       hostname: '127.0.0.1',
       port: options.port ?? 0,
+      idleTimeout: PUBLISH_IDLE_SECONDS,
       // Enforce the limit while streaming so Bun's automatic 413 cannot omit security headers.
       maxRequestBodySize: Number.MAX_SAFE_INTEGER,
       async fetch(request) {

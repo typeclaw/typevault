@@ -2,8 +2,8 @@ import { appendAudit, type AuditEvent, type AuditMode } from '../audit/log'
 import { canonicalJson, type Json } from '../core/encoding'
 import { signerOf } from '../core/entries'
 import { TypeVaultError } from '../core/errors'
-import { withLock } from '../core/lock'
 import { type EntryName, type Field, matchesOnly } from '../core/naming'
+import { postPublish } from '../core/publication'
 import { resolveName, type StoredEntry, type Vault } from '../core/vault'
 import { needsRefresh, refreshOAuth } from '../oauth/refresh'
 import { secretValues } from './env'
@@ -61,17 +61,19 @@ export class ScopedVault implements Access {
     this.#identity = identity
   }
 
-  #audit(event: Omit<AuditEvent, 'mode' | 'grant' | 'label'>): Promise<void> {
+  async #audit(event: Omit<AuditEvent, 'mode' | 'grant' | 'label'>): Promise<void> {
     const { mode, grant, label } = this.#identity
-    return appendAudit(
-      this.#vault.layout,
-      {
-        ...event,
-        mode,
-        ...(grant === undefined ? {} : { grant }),
-        ...(label === undefined ? {} : { label }),
-      },
-      this.#vault.anchorsFile,
+    await postPublish('audit append', () =>
+      appendAudit(
+        this.#vault.layout,
+        {
+          ...event,
+          mode,
+          ...(grant === undefined ? {} : { grant }),
+          ...(label === undefined ? {} : { label }),
+        },
+        this.#vault.anchorsFile,
+      ),
     )
   }
 
@@ -105,8 +107,9 @@ export class ScopedVault implements Access {
     return (await this.#vault.scan()).problems.length
   }
 
-  async #find(name: EntryName): Promise<StoredEntry> {
-    const entry = await this.#vault.find(name)
+  async #find(name: EntryName, fetchOnMiss = false): Promise<StoredEntry> {
+    let entry = await this.#vault.find(name)
+    if (!entry && fetchOnMiss && (await this.#vault.fetchOnMiss())) entry = await this.#vault.find(name)
     if (entry === undefined || !this.#allows(entry)) throw new TypeVaultError('not_found', `no entry named ${name}`)
     return entry
   }
@@ -131,6 +134,11 @@ export class ScopedVault implements Access {
         switch (field.type) {
           case 'oauth':
             if (needsRefresh(field.value, now)) {
+              if (this.#vault.layout.remote)
+                throw new TypeVaultError(
+                  'unavailable',
+                  "this OAuth token needs refreshing; refresh it and set it again (automatic refresh isn't available for remote vaults yet)",
+                )
               fields[name] = { type: 'oauth', value: await refreshOAuth(field.value, now) }
               changed = true
             }
@@ -260,7 +268,7 @@ export class ScopedVault implements Access {
   }
 
   async get(name: EntryName, reason?: string): Promise<EntryValue> {
-    const entry = await this.#fresh(await this.#find(name))
+    const entry = await this.#fresh(await this.#find(name, true))
     await this.#audit({ action: 'read', entries: [name], ...(reason === undefined ? {} : { reason }) })
     return this.#remember(valueOf(entry))
   }
@@ -282,7 +290,7 @@ export class ScopedVault implements Access {
   // The tier is chosen under the same exclusive lock as the write, from freshly read state, so a tier another
   // process adds in between makes the choice ambiguous instead of silently picking the old only tier.
   set(input: SetInput): Promise<EntrySummary> {
-    return withLock(this.#vault.layout.lockFile, 'exclusive', async () => {
+    return this.#vault.write(async () => {
       this.#vault.refresh()
       return this.#write(input, input.tier ?? this.#identity.defaultTier ?? (await this.#onlyWritableTier()))
     })
@@ -306,7 +314,7 @@ export class ScopedVault implements Access {
    * scope is checked under the write's lock against freshly read state.
    */
   importEntries(inputs: readonly SetInput[], tier: string): Promise<readonly EntrySummary[]> {
-    return withLock(this.#vault.layout.lockFile, 'exclusive', async () => {
+    return this.#vault.write(async () => {
       this.#vault.refresh()
       for (const input of inputs) this.#checkWritable(input.name, tier)
       const stored = await this.#vault.putMany(
@@ -339,7 +347,7 @@ export class ScopedVault implements Access {
   // The name is resolved once and the delete targets that copy's id: resolving it again could land on a copy that
   // arrived in between (another process, or a git pull, which takes no lock), say in a tier above this scope.
   remove(name: EntryName, tier?: string): Promise<void> {
-    return withLock(this.#vault.layout.lockFile, 'exclusive', async () => {
+    return this.#vault.write(async () => {
       let entry: StoredEntry | undefined
       if (tier === undefined) entry = await this.#find(name)
       else {
@@ -355,12 +363,14 @@ export class ScopedVault implements Access {
   }
 
   async move(from: EntryName, to: EntryName): Promise<void> {
-    const entry = await this.#find(from)
-    if (!allowsEntry(this.#chain, this.#vault.state, entry.envelope.tier, to)) {
-      throw new TypeVaultError('denied', `this grant cannot use the name ${to}`)
-    }
-    await this.#vault.move(from, to, await this.#signerFor(entry.envelope.tier))
-    await this.#audit({ action: 'move', entries: [from, to] })
+    return this.#vault.write(async () => {
+      const entry = await this.#find(from)
+      if (!allowsEntry(this.#chain, this.#vault.state, entry.envelope.tier, to)) {
+        throw new TypeVaultError('denied', `this grant cannot use the name ${to}`)
+      }
+      await this.#vault.move(from, to, await this.#signerFor(entry.envelope.tier))
+      await this.#audit({ action: 'move', entries: [from, to] })
+    })
   }
 
   async ownTiers(): Promise<readonly string[]> {

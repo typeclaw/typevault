@@ -4,11 +4,21 @@ import { dirname, join } from 'node:path'
 import { defineCommand } from 'citty'
 
 import { TypeVaultError } from '../../core/errors'
+import { atomicWrite } from '../../core/fsx'
 import { claimDaemon } from '../../core/holder'
 import { requireUnusedState } from '../../core/init'
-import { localLayout, requireLocal, validateVaultName, vaultNames, type Layout } from '../../core/layout'
+import {
+  localLayout,
+  mirrorLayout,
+  requireLocal,
+  resolveRemote,
+  validateVaultName,
+  vaultNames,
+  type Layout,
+} from '../../core/layout'
 import { holdLock, withLock } from '../../core/lock'
 import { readOwner, trustOwner } from '../../core/owner-trust'
+import { fetchMirror, lastSync } from '../../core/remote'
 import { servingVault } from '../../daemon/client'
 import { hasSession, lockVault } from '../../daemon/spawn'
 import { findLayout, type Env } from '../context'
@@ -28,11 +38,14 @@ export const vault = defineCommand({
   meta: { name: 'vault', description: 'Manage the named vaults in this container' },
   subCommands: {
     add: defineCommand({
-      meta: { name: 'add', description: 'Create a named local vault' },
-      args: { ...named, machine: { type: 'boolean', description: 'Create a machine identity on first use' } },
+      meta: { name: 'add', description: 'Create a local vault or attach a remote vault' },
+      args: {
+        ...named,
+        url: { type: 'positional', required: false },
+        machine: { type: 'boolean', description: 'Create a machine identity on first use' },
+      },
       async run({ args }) {
-        if (args._.length !== 1)
-          throw new TypeVaultError('invalid', 'usage: typevault vault add <name> (remote vaults are not supported yet)')
+        if (args._.length > 2) throw new TypeVaultError('invalid', 'usage: typevault vault add <name> [url]')
         const layout = target(process.env, args.name)
         await migrateVault(layout, process.env)
         if (existsSync(layout.vault)) throw new TypeVaultError('conflict', 'vault already exists: ' + args.name)
@@ -40,7 +53,11 @@ export const vault = defineCommand({
         mkdirSync(dirname(layout.vault), { recursive: true })
         mkdirSync(layout.vault)
         try {
-          await initialize(layout, process.env, { machine: args.machine })
+          if (args.url !== undefined) {
+            const mirror = mirrorLayout(layout, args.url, process.env)
+            const vault = await fetchMirror(mirror, args.url, process.env)
+            atomicWrite(join(layout.vault, 'remote.json'), JSON.stringify({ url: args.url, vault }, null, 2) + '\n')
+          } else await initialize(layout, process.env, { machine: args.machine })
         } catch (error) {
           try {
             rmdirSync(layout.vault)
@@ -58,22 +75,31 @@ export const vault = defineCommand({
       meta: { name: 'ls', description: 'List local and remote vaults' },
       async run() {
         const selected = target(process.env)
-        const rows = [['NAME', 'KIND', 'STATE']]
+        const rows = [['NAME', 'KIND', 'STATE', 'URL', 'LAST SYNC']]
         for (const name of vaultNames(selected.container)) {
-          const layout =
+          const env =
             name === selected.name
-              ? selected
-              : localLayout(selected.container, {
+              ? process.env
+              : {
                   ...process.env,
-                  TYPEVAULT_VAULT: name,
                   TYPEVAULT_STATE_DIR: undefined,
                   TYPEVAULT_RUN_DIR: undefined,
-                })
-          const remote = existsSync(join(layout.vault, 'remote.json'))
+                }
+          const layout = resolveRemote(localLayout(selected.container, { ...env, TYPEVAULT_VAULT: name }), env)
+          const remote = layout.remote
           if (!remote && !existsSync(layout.ownerFile)) continue
+          // Unmounted aliases share the URL's socket. An explicit endpoint must still match by vault name.
           const unlocked =
-            !remote && (await hasSession(layout, async (socket) => (await servingVault(socket))?.vault === name))
-          rows.push([name, remote ? 'remote' : 'local', unlocked ? 'unlocked' : 'locked'])
+            remote && !env['TYPEVAULT_STATE_DIR'] && !env['TYPEVAULT_RUN_DIR']
+              ? await hasSession(layout)
+              : await hasSession(layout, async (socket) => (await servingVault(socket))?.vault === name)
+          rows.push([
+            name,
+            remote ? 'remote' : 'local',
+            unlocked ? 'unlocked' : 'locked',
+            remote?.url ?? '-',
+            remote ? lastSync(layout) : '-',
+          ])
         }
         print(table(rows))
       },
@@ -82,11 +108,16 @@ export const vault = defineCommand({
       meta: { name: 'rm', description: 'Remove a named local vault' },
       args: { ...named, yes: { type: 'boolean', description: 'Confirm removal' } },
       async run({ args }) {
-        const layout = target(process.env, args.name)
-        await migrateVault(layout, process.env)
-        requireLocal(layout)
+        const selected = target(process.env, args.name)
+        await migrateVault(selected, process.env)
         if (args.yes !== true)
           throw new TypeVaultError('invalid', 'removing the vault deletes its committed files; pass --yes to confirm')
+        if (resolveRemote(selected, process.env).remote) {
+          rmSync(join(selected.vault, 'remote.json'))
+          rmdirSync(selected.vault)
+          return print('removed vault ' + args.name + '; retained the shared mirror')
+        }
+        const layout = requireLocal(selected)
         if (existsSync(layout.trustFile)) trustOwner(layout, readOwner(layout), process.env['TYPEVAULT_OWNER'])
         await lockVault(layout, process.env)
         const release = holdLock(layout.daemonLock)

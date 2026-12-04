@@ -1,15 +1,19 @@
 import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { appendAudit, type AuditEvent } from '../audit/log'
 import { migrateVault } from '../cli/migrate-vault'
-import { signerAuthority } from '../core/entries'
+import { EnvelopeSchema, signerAuthority, verifyEnvelope } from '../core/entries'
 import { TypeVaultError } from '../core/errors'
-import type { Layout } from '../core/layout'
+import { readJsonFile } from '../core/json-file'
+import { type Layout, NO_LOCAL_MIRROR } from '../core/layout'
 import { type EntryName, matchesOnly } from '../core/naming'
-import { Vault } from '../core/vault'
+import { RevisionMarks } from '../core/revisions'
+import { loadState } from '../core/state'
+import { readSnapshot, Vault } from '../core/vault'
 import { secretValues } from './env'
 import { allowsEntry } from './scope'
-import { type SealedBundle, sealedSigningSecret } from './sealed'
+import { type SealedBundle, sealedSigner } from './sealed'
 import {
   type Access,
   type EntrySummary,
@@ -33,6 +37,13 @@ export class SealedAccess implements Access {
 
   /** `layout` is undefined where no vault is selected: reads still work, writes refuse. */
   constructor(bundle: SealedBundle, layout: Layout | undefined, env: Env) {
+    if (
+      (bundle.remote !== undefined || bundle.signatures !== undefined) &&
+      (!layout?.remote || !existsSync(layout.ownerFile) || layout.remote.url !== bundle.remote)
+    )
+      throw new TypeVaultError('unavailable', NO_LOCAL_MIRROR)
+    if (layout?.remote && (!bundle.signatures || bundle.entries.some((entry) => !bundle.signatures?.[entry.id])))
+      throw new TypeVaultError('invalid', 'remote sealed grant lacks envelope signatures; issue a new sealed grant')
     this.#bundle = bundle
     this.#layout = layout
     this.#env = env
@@ -43,18 +54,49 @@ export class SealedAccess implements Access {
     return this.#bundle
   }
 
-  #entry(name: EntryName): EntryValue {
-    const entry = this.#live().entries.find((value) => value.name === name)
+  async #entries(): Promise<readonly EntryValue[]> {
+    const bundle = this.#live()
+    const layout = this.#layout
+    if (!layout?.remote) return bundle.entries
+    // A grant has the plaintext it was issued, not a tier key. It cannot decrypt replacements in the
+    // mirror. Return only bundled revisions still present and trusted, never widen the original grant.
+    return readSnapshot(layout, this.#env, async () => {
+      const state = loadState(layout, this.#env)
+      const marks = new RevisionMarks(layout.revisionsFile)
+      return bundle.entries.filter((entry) => {
+        if (!EnvelopeSchema.shape.id.safeParse(entry.id).success) return false
+        const path = join(layout.entries, entry.id + '.json')
+        if (!existsSync(path)) return false
+        const envelope = readJsonFile(path, EnvelopeSchema)
+        return (
+          envelope.id === entry.id &&
+          envelope.rev === entry.rev &&
+          envelope.tier === entry.tier &&
+          envelope.sig === bundle.signatures?.[entry.id] &&
+          marks.allows(entry.id, entry.rev) &&
+          verifyEnvelope(envelope, state) === undefined
+        )
+      })
+    })
+  }
+
+  async #entry(name: EntryName): Promise<EntryValue> {
+    const entry = (await this.#entries()).find((value) => value.name === name)
     if (entry === undefined) throw new TypeVaultError('not_found', `no entry named ${name}`)
     return entry
   }
 
   async #vault(): Promise<Vault> {
+    this.#writable()
     if (this.#layout) await migrateVault(this.#layout, this.#env)
     if (this.#layout === undefined || !existsSync(this.#layout.ownerFile)) {
       throw new TypeVaultError('unavailable', 'writing with a sealed grant needs the vault directory')
     }
     return Vault.open(this.#layout, [], this.#env)
+  }
+
+  #writable(): void {
+    if (this.#layout?.remote) throw new TypeVaultError('denied', 'writes to a remote vault need a live grant')
   }
 
   /**
@@ -69,7 +111,7 @@ export class SealedAccess implements Access {
   }
 
   async list(): Promise<readonly EntrySummary[]> {
-    return this.#live().entries.map(toSummary)
+    return (await this.#entries()).map(toSummary)
   }
 
   /** Its entries travel inside the sealed bundle, so there are no files here to fail. */
@@ -78,13 +120,13 @@ export class SealedAccess implements Access {
   }
 
   async get(name: EntryName, reason?: string): Promise<EntryValue> {
-    const entry = this.#entry(name)
+    const entry = await this.#entry(name)
     await this.#audit({ action: 'read', entries: [name], ...(reason === undefined ? {} : { reason }) })
     return entry
   }
 
   async values(only: readonly string[], reason?: string): Promise<readonly EntryValue[]> {
-    const picked = this.#live().entries.filter((value) => only.length === 0 || matchesOnly(value.name, only))
+    const picked = (await this.#entries()).filter((value) => only.length === 0 || matchesOnly(value.name, only))
     await this.#audit({
       action: 'read',
       entries: picked.map((value) => value.name),
@@ -94,6 +136,7 @@ export class SealedAccess implements Access {
   }
 
   async set(input: SetInput): Promise<EntrySummary> {
+    this.#writable()
     // A blind writer sees only the bundled snapshot, not what the name holds now, so it can neither check the entry's
     // id nor carry its current rotation warning forward. Refuse rather than report a guarantee it didn't give.
     if (input.ifId !== undefined || input.rotates === false) {
@@ -113,11 +156,10 @@ export class SealedAccess implements Access {
     if (prior !== undefined && prior.tier !== tier) {
       throw new TypeVaultError('denied', `${input.name} is in tier "${prior.tier}"; a sealed grant cannot move it`)
     }
-    const stored = await vault.put(
-      entryInputOf(input, tier),
-      { ref: { kind: 'cert', cert: bundle.write.cert }, signSecret: sealedSigningSecret(bundle) },
-      { ...putOptionsOf(input), ...(prior === undefined ? {} : { base: prior }) },
-    )
+    const stored = await vault.put(entryInputOf(input, tier), sealedSigner(bundle), {
+      ...putOptionsOf(input),
+      ...(prior === undefined ? {} : { base: prior }),
+    })
     await this.#audit({ action: 'write', entries: [input.name], tiers: [tier] }, vault.anchorsFile)
     const { envelope, payload } = stored
     return {
@@ -138,8 +180,9 @@ export class SealedAccess implements Access {
    * certificate wrote since.
    */
   async remove(name: EntryName, _tier?: string): Promise<void> {
-    const entry = this.#entry(name)
-    const { cert } = this.#bundle.write
+    this.#writable()
+    const entry = await this.#entry(name)
+    const { cert } = sealedSigner(this.#bundle).ref
     const vault = await this.#vault()
     await vault.removeById(
       entry.id,
@@ -154,7 +197,8 @@ export class SealedAccess implements Access {
   }
 
   async move(from: EntryName, to: EntryName): Promise<void> {
-    const entry = this.#entry(from)
+    this.#writable()
+    const entry = await this.#entry(from)
     await this.set({
       name: to,
       fields: entry.fields,
@@ -170,6 +214,6 @@ export class SealedAccess implements Access {
   }
 
   async readValues(): Promise<readonly string[]> {
-    return secretValues(this.#bundle.entries)
+    return secretValues(this.#layout?.remote ? await this.#entries() : this.#bundle.entries)
   }
 }
