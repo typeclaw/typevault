@@ -114,6 +114,10 @@ export function readOwner(layout: Layout): PublicKey {
   return readJsonFile(layout.ownerFile, PublicKeySchema)
 }
 
+/** Session sharing requires the same current owner, not just a common handover ancestor. */
+export const hasWorktreeOwner = (layout: Layout, signPublic: string): boolean =>
+  readOwner(layout).signPublic === signPublic
+
 export function loadState(layout: Layout, env: Readonly<Record<string, string | undefined>> = process.env): VaultState {
   const owner = verifiedOwner(layout)
   const tiers = readSigned(layout.tiersFile, TiersBody, owner)

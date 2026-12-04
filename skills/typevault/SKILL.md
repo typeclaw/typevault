@@ -187,8 +187,11 @@ they lock it; a machine member's daemon starts on its own.
   run `typevault lock` and `typevault unlock`, and to issue you a fresh grant. Old grants can't write after a rotation.
 - **Daemon trouble with a live grant**: check `typevault daemon status`, then ask the owner. Don't stop the daemon
   yourself: restarting it needs keys a grant doesn't carry.
-- **`the running typevault daemon is version ...`**: it is from another typevault release. Ask the user to run the
-  command the message names; don't stop the daemon yourself.
+- **`typevault was upgraded ...: the vault was locked`**: the upgrade ended the session and revoked its live grants.
+  Ask the user to run `typevault unlock` and issue you a fresh grant.
+- **`typevault was upgraded ...: ask a human ... on the host`**: your agent socket cannot lock the vault. Ask the user
+  to run `typevault lock` and `typevault unlock` on the host and issue you a fresh grant. If `lock` refuses a legacy
+  daemon without a daemon lock, point them to “Recover from a legacy daemon” in `docs/vaults-and-members.md`.
 - **`the typevault daemon did not start: ...`**: the message quotes the daemon's first line and names
   `run/daemon.log`. Show the user both; don't delete runtime state yourself.
 

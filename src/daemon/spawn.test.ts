@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'bun:test'
+import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
@@ -155,6 +155,63 @@ it('returns only once the daemon has finished cleaning up, not when its socket g
   expect(cleaned()).toBe(true)
 })
 
+it.skipIf(process.platform !== 'win32')('waits for Windows daemon exit after it releases the daemon lock', async () => {
+  const source = `
+import { join } from 'node:path'
+import { holdLock } from ${JSON.stringify(LOCK_MODULE)}
+const release = holdLock(join(process.cwd(), 'daemon.lock'))
+if (release === undefined) process.exit(2)
+const agent = Bun.serve({
+  unix: join(process.cwd(), 'agent.sock'),
+  fetch: () => Response.json({ ok: true, pid: process.pid }),
+})
+const control = Bun.serve({
+  unix: join(process.cwd(), 'control.sock'),
+  fetch: () => {
+    setTimeout(async () => {
+      await agent.stop(true)
+      await control.stop(true)
+      release()
+      await Bun.stdin.text()
+      process.exit(0)
+    }, 0)
+    return Response.json({ ok: true })
+  },
+})
+console.log('ready')
+`
+  const script = join(root, 'exit.ts')
+  writeFileSync(script, source)
+  const child = Bun.spawn([process.execPath, script], { cwd: layout.run, stdin: 'pipe', stdout: 'pipe' })
+  const kill = process.kill.bind(process)
+  let letExit = false
+  const probe = spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    const alive = kill(pid, signal)
+    if (pid === child.pid && signal === 0 && !letExit) {
+      letExit = true
+      child.stdin.end()
+    }
+    return alive
+  })
+  try {
+    const reader = child.stdout.getReader()
+    try {
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('ready')
+    } finally {
+      reader.releaseLock()
+    }
+
+    await stopDaemon(layout)
+
+    expect(() => kill(child.pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+    expect(await child.exited).toBe(0)
+  } finally {
+    probe.mockRestore()
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await child.exited
+  }
+})
+
 it('waits, without signaling again, for a daemon that already closed its socket and is still cleaning up', async () => {
   // given a daemon told to stop elsewhere: its socket is closed, its cleanup still running
   const daemon = await standIn(SLOW_DAEMON)
@@ -205,7 +262,10 @@ it('reports nothing running when the PID file names a process that is gone', asy
 it('refuses to guess at a daemon from an older release, and leaves it running', async () => {
   const older = await standIn(OLDER_DAEMON)
 
-  await expect(stopDaemon(layout)).rejects.toMatchObject({ code: 'conflict' })
+  await expect(stopDaemon(layout)).rejects.toMatchObject({
+    code: 'conflict',
+    message: expect.stringContaining('Recover from a legacy daemon'),
+  })
 
   expect(older.process.exitCode).toBeNull()
 })

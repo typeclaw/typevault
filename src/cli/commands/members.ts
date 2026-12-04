@@ -20,23 +20,12 @@ import {
   sealMemberKeyForTouchId,
   writeIdentity,
 } from '../../core/identity'
-import { type Layout, localLayout, vaultIdOf } from '../../core/layout'
-import { readOwner } from '../../core/owner-trust'
+import { vaultIdOf } from '../../core/layout'
 import { Vault } from '../../core/vault'
-import { worktreeVaults } from '../../core/worktrees'
-import { endLiveGrants, stopDaemon } from '../../daemon/spawn'
+import { lockVault } from '../../daemon/spawn'
 import { export1Password, identityTitle } from '../../export/1password'
 import { ONEPASSWORD_VIAS } from '../../import/1password-live'
-import {
-  DEFAULT_SESSION_MS,
-  findLayout,
-  layoutFrom,
-  openPublic,
-  runAdmin,
-  unlockSession,
-  worktreeSessions,
-  type Env,
-} from '../context'
+import { DEFAULT_SESSION_MS, findLayout, layoutFrom, openPublic, runAdmin, unlockSession, type Env } from '../context'
 import { csv, note, print, table } from '../output'
 import { newPassword, passwords } from '../password'
 
@@ -264,47 +253,7 @@ export const lock = defineCommand({
   async run() {
     const layout = findLayout(process.env)
     if (layout === undefined) throw new TypeVaultError('not_found', 'no vault here')
-    const env = process.env
-    // An owner that can't be read doesn't prove another vault, so lock still reaches it.
-    // Every key the signature-verified handover chain passed through, ending at the current one.
-    const ownerOf = (target: Layout): { readonly keys: ReadonlySet<string> } | undefined => {
-      try {
-        const owner = readOwner(target)
-        return { keys: new Set([...owner.handovers.map(({ from }) => from), owner.signPublic]) }
-      } catch (error) {
-        if (error instanceof TypeVaultError) return undefined
-        throw error
-      }
-    }
-    const own = ownerOf(layout)
-    const vaults = layout.scope === 'local' ? await worktreeVaults(layout.vault) : []
-    // A grant issued in a worktree outlives its daemon, so this vault's worktrees all count, running or not.
-    const sameVault = vaults
-      .map((vault) => localLayout(vault, env))
-      .filter((worktree) => {
-        const other = ownerOf(worktree)
-        // Any owner key both verified chains passed through: the same vault on another generation (one that hasn't pulled
-        // a rotation yet) or rotated independently from a common owner. Claimed origins alone could disagree.
-        return own === undefined || other === undefined || [...other.keys].some((key) => own.keys.has(key))
-      })
-    // A session unlocked in any other worktree would only be shared here again on the next read, so it stops too, but
-    // the grants of a different vault are its own.
-    const sessions = await worktreeSessions(layout, env)
-    const otherSessions = sessions.filter((session) => !sameVault.some((worktree) => worktree.vault === session.vault))
-    const stop = (target: Layout): Promise<boolean> =>
-      stopDaemon(target).then(
-        () => true,
-        (error: unknown) => {
-          if (error instanceof TypeVaultError && error.code === 'not_found') return false
-          throw error
-        },
-      )
-    let locked = false
-    for (const target of otherSessions) locked = (await stop(target)) || locked
-    for (const target of [...sameVault, layout]) {
-      locked = (await stop(target)) || locked
-      await endLiveGrants(target, env)
-    }
+    const locked = await lockVault(layout, process.env)
     print(locked ? 'locked' : 'already locked')
   },
 })

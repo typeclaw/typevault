@@ -2,9 +2,14 @@ import { expect, it } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { localLayout } from '../../core/layout'
+import { generateSecretKey, publicKeyOf } from '../../core/crypto'
+import { globalLayout, localLayout, type Layout } from '../../core/layout'
+import { ownerDoc } from '../../core/owner-trust'
 import { PACKAGE_VERSION } from '../../core/version'
 import { servingPid, servingVersion } from '../../daemon/client'
+import { GrantStore } from '../../daemon/grants'
+import { ensureDaemon } from '../../daemon/spawn'
+import { inGlobalVault } from '../context'
 import { base, cli, otherReleaseDaemon, owner, PASSWORD, project, succeeds } from './admin.harness'
 
 it.each([
@@ -106,6 +111,7 @@ it('replaces a machine daemon from another release with this one', async () => {
   const key = await addMachineMember()
   const layout = localLayout(join(project, '.typevault'), owner)
   const other = await otherReleaseDaemon(layout)
+  writeFileSync(layout.grantsFile, 'old grants', { mode: 0o600 })
 
   // when the machine member uses the vault
   succeeds(await cli(['daemon', 'start'], { ...owner, TYPEVAULT_KEY: key }))
@@ -113,6 +119,7 @@ it('replaces a machine daemon from another release with this one', async () => {
   // then that daemon stopped, and this release's serves instead
   expect(await other.exited).toBe(0)
   expect(await servingVersion(layout.agentSocket)).toBe(PACKAGE_VERSION)
+  expect(JSON.parse(readFileSync(layout.grantsFile, 'utf8'))).toEqual([])
 }, 30_000)
 
 it('restarts a machine daemon as a new process', async () => {
@@ -177,24 +184,224 @@ it('refuses to restart an unlocked session, and leaves it running', async () => 
   expect(await servingPid(layout.agentSocket)).toBe(before)
 }, 30_000)
 
-it('refuses an unlocked session from another release, and leaves it running', async () => {
-  // given a session daemon from another release serving this checkout
+async function addLinkedWorktree(): Promise<string> {
+  const git = (args: readonly string[]) =>
+    Bun.$`git -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false ${args}`.cwd(project).quiet()
+  const worktree = join(base, 'wt')
+  await git(['init', '-q'])
+  await git(['add', '-f', '.typevault'])
+  await git(['commit', '-qm', 'vault'])
+  await git(['worktree', 'add', '-q', '--detach', worktree])
+  return worktree
+}
+
+it.each([
+  ['read', ['ls'], undefined],
+  ['restart', ['daemon', 'restart'], undefined],
+  ['read with a socket directory override', ['ls'], 'TYPEVAULT_RUN_DIR'],
+  ['read with a state directory override', ['ls'], 'TYPEVAULT_STATE_DIR'],
+] as const)(
+  '%s locks a session from another release and clears grants across worktrees',
+  async (_, args, override) => {
+    // given a session daemon from another release and grants here and in a linked worktree
+    const worktree = await addLinkedWorktree()
+    const env = override === undefined ? owner : { ...owner, [override]: join(base, 'override') }
+    const layout = localLayout(join(project, '.typevault'), env)
+    const sibling = localLayout(join(worktree, '.typevault'), owner)
+    const other = await otherReleaseDaemon(layout)
+    mkdirSync(sibling.run, { recursive: true })
+    for (const target of [layout, sibling]) {
+      writeFileSync(target.sessionFile, 'old session', { mode: 0o600 })
+      writeFileSync(target.grantsFile, 'old grants', { mode: 0o600 })
+    }
+
+    // when the owner reads or explicitly restarts
+    const run = await cli(args, env)
+
+    // then the old daemon stops, both worktrees lose their sessions and grants, and the owner must unlock
+    expect({ code: run.code, stderr: run.stderr }).toEqual({
+      code: 1,
+      stderr:
+        `typevault: typevault was upgraded (0.0.0-other -> ${PACKAGE_VERSION}): ` +
+        'the vault was locked; run `typevault unlock`\n',
+    })
+    expect(await other.exited).toBe(0)
+    for (const target of [layout, sibling]) {
+      expect(existsSync(target.sessionFile)).toBe(false)
+      expect(existsSync(target.grantsFile)).toBe(false)
+    }
+  },
+  30_000,
+)
+
+it('reports locked when the old daemon has no version or session', async () => {
   const layout = localLayout(join(project, '.typevault'), owner)
-  const other = await otherReleaseDaemon(layout)
-  writeFileSync(layout.sessionFile, 'tvl1.from-another-release', { mode: 0o600 })
+  const other = await otherReleaseDaemon(layout, null)
+  writeFileSync(layout.grantsFile, 'old grants', { mode: 0o600 })
 
-  // when the owner reads through it
-  const run = await cli(['ls'], owner)
-
-  // then they are told how to replace it, and the session keeps its key until they do
-  expect({ code: run.code, stderr: run.stderr }).toEqual({
-    code: 1,
-    stderr:
-      `typevault: the running typevault daemon is version 0.0.0-other, not ${PACKAGE_VERSION}: ` +
-      'run `typevault lock`, then `typevault unlock`\n',
+  await expect(ensureDaemon(layout, owner)).rejects.toMatchObject({
+    code: 'locked',
+    message: 'typevault was upgraded from an older release: the vault was locked; run `typevault unlock`',
   })
-  expect(other.exitCode).toBeNull()
+  expect(await other.exited).toBe(0)
+  expect(existsSync(layout.grantsFile)).toBe(false)
 })
+
+const passwordCli = join(import.meta.dir, 'password-cli.harness.ts')
+
+function issueSavedGrant(layout: Layout): string {
+  return new GrantStore(layout.grantsFile).issue({
+    tiers: ['default'],
+    only: [],
+    ttlMs: 60_000,
+    label: 'test grant',
+    ceiling: 'default',
+  }).token
+}
+
+it.each(['unlock', 'ls'])(
+  '%s unlocks in one command after locking an old session',
+  async (command) => {
+    const layout = localLayout(join(project, '.typevault'), owner)
+    const other = await otherReleaseDaemon(layout)
+    const token = issueSavedGrant(layout)
+    writeFileSync(layout.sessionFile, token, { mode: 0o600 })
+
+    const run = succeeds(await cli([command, '--vault-password-stdin'], owner, `${PASSWORD}\n`, passwordCli))
+
+    expect(run.stderr).toContain(`typevault was upgraded (0.0.0-other -> ${PACKAGE_VERSION})`)
+    expect(run.stderr).toContain('live grants were revoked')
+    expect(await other.exited).toBe(0)
+    expect(await servingVersion(layout.agentSocket)).toBe(PACKAGE_VERSION)
+    expect((await cli(['ls'], { ...owner, TYPEVAULT_GRANT: token })).stderr).toContain('unknown grant')
+    succeeds(await cli(['ls'], owner))
+  },
+  30_000,
+)
+
+it('does not list through an old global session for a project lookup hint', async () => {
+  const layout = globalLayout({ ...owner, HOME: base })
+  await otherReleaseDaemon(layout)
+  writeFileSync(layout.sessionFile, issueSavedGrant(layout), { mode: 0o600 })
+
+  expect(await inGlobalVault({ ...owner, HOME: base }, ['missing'])).toEqual([])
+  expect(existsSync(join(layout.sockets, 'requests'))).toBe(false)
+})
+
+it.each(['TYPEVAULT_RUN_DIR', 'TYPEVAULT_STATE_DIR'])(
+  'unlocks locally with password stdin when %s is set and a sibling is unlocked',
+  async (override) => {
+    const worktree = await addLinkedWorktree()
+    const env = { ...owner, [override]: join(base, 'selected') }
+    const target = localLayout(join(project, '.typevault'), env)
+    try {
+      succeeds(await cli(['unlock', '--vault-password-stdin'], owner, `${PASSWORD}\n`, passwordCli, worktree))
+      succeeds(await cli(['ls', '--vault-password-stdin'], env, `${PASSWORD}\n`, passwordCli))
+
+      expect(await servingVersion(target.agentSocket)).toBe(PACKAGE_VERSION)
+      // A local unlock does not depend on the sibling that was already unlocked.
+      succeeds(await cli(['daemon', 'stop'], owner, '', passwordCli, worktree))
+      succeeds(await cli(['ls'], env))
+    } finally {
+      await cli(['lock'], env)
+    }
+  },
+  30_000,
+)
+
+it.each([
+  ['without a password prompt', false, undefined],
+  ['with password stdin', true, undefined],
+  ['with a selected state directory override', false, 'TYPEVAULT_STATE_DIR'],
+  ['with password stdin and a selected socket directory override', true, 'TYPEVAULT_RUN_DIR'],
+] as const)(
+  'locks an old source worktree before attachment %s',
+  async (_, canAsk, override) => {
+    const worktree = await addLinkedWorktree()
+    const source = localLayout(join(worktree, '.typevault'), owner)
+    const env = override === undefined ? owner : { ...owner, [override]: join(base, 'selected') }
+    const target = localLayout(join(project, '.typevault'), env)
+    const other = await otherReleaseDaemon(source)
+    const token = issueSavedGrant(source)
+    writeFileSync(source.sessionFile, token, { mode: 0o600 })
+    mkdirSync(target.run, { recursive: true })
+    issueSavedGrant(target)
+
+    try {
+      const run = canAsk
+        ? await cli(['ls', '--vault-password-stdin'], env, `${PASSWORD}\n`, passwordCli)
+        : await cli(['ls'], env)
+
+      expect(run.code).toBe(canAsk ? 0 : 1)
+      expect(run.stderr).toContain(`typevault was upgraded (0.0.0-other -> ${PACKAGE_VERSION})`)
+      expect(run.stderr).toContain(canAsk ? 'live grants were revoked' : 'run `typevault unlock`')
+      expect(await other.exited).toBe(0)
+      expect(existsSync(join(source.sockets, 'requests'))).toBe(false)
+      expect(existsSync(source.grantsFile)).toBe(false)
+      expect(existsSync(source.sessionFile)).toBe(false)
+      expect(await servingVersion(target.agentSocket)).toBe(canAsk ? PACKAGE_VERSION : undefined)
+      if (!canAsk) expect(existsSync(target.grantsFile)).toBe(false)
+    } finally {
+      if (override !== undefined) await cli(['lock'], env)
+    }
+  },
+  30_000,
+)
+
+it('locks a current-release sibling and revokes its grants when upgrading this worktree', async () => {
+  const worktree = await addLinkedWorktree()
+  const layout = localLayout(join(project, '.typevault'), owner)
+  const sibling = localLayout(join(worktree, '.typevault'), owner)
+  succeeds(await cli(['unlock', '--vault-password-stdin'], owner, `${PASSWORD}\n`, passwordCli, worktree))
+  expect(await servingVersion(sibling.agentSocket)).toBe(PACKAGE_VERSION)
+  const token = readFileSync(sibling.sessionFile, 'utf8').trim()
+  succeeds(await cli(['ls'], { ...owner, TYPEVAULT_GRANT: token }, '', passwordCli, worktree))
+  const old = await otherReleaseDaemon(layout)
+
+  expect((await cli(['ls', '--json'], { ...owner, TYPEVAULT_GRANT: token })).stderr).toContain('the vault was locked')
+
+  expect(await old.exited).toBe(0)
+  expect(await servingVersion(sibling.agentSocket)).toBeUndefined()
+  expect(existsSync(sibling.sessionFile)).toBe(false)
+  expect(existsSync(sibling.grantsFile)).toBe(false)
+}, 30_000)
+
+it('leaves a different vault’s worktree session usable when upgrading this vault', async () => {
+  const worktree = await addLinkedWorktree()
+  const layout = localLayout(join(project, '.typevault'), owner)
+  const sibling = localLayout(join(worktree, '.typevault'), owner)
+  rmSync(sibling.vault, { recursive: true })
+  succeeds(await cli(['init', '--vault-password-stdin'], owner, `${PASSWORD}\n`, passwordCli, worktree))
+  succeeds(await cli(['unlock', '--vault-password-stdin'], owner, `${PASSWORD}\n`, passwordCli, worktree))
+  const pid = await servingPid(sibling.agentSocket)
+  const token = readFileSync(sibling.sessionFile, 'utf8').trim()
+  const old = await otherReleaseDaemon(layout)
+
+  expect((await cli(['ls'], owner)).stderr).toContain('the vault was locked')
+
+  expect(await old.exited).toBe(0)
+  expect(await servingPid(sibling.agentSocket)).toBe(pid)
+  succeeds(await cli(['ls'], { ...owner, TYPEVAULT_GRANT: token }, '', passwordCli, worktree))
+}, 30_000)
+
+it('leaves a different-owner worktree’s old session and grants untouched on read', async () => {
+  const worktree = await addLinkedWorktree()
+  const source = localLayout(join(worktree, '.typevault'), owner)
+  const otherOwner = await publicKeyOf(await generateSecretKey({ kind: 'owner' }))
+  writeFileSync(source.ownerFile, ownerDoc(otherOwner))
+  const old = await otherReleaseDaemon(source)
+  const token = issueSavedGrant(source)
+  writeFileSync(source.sessionFile, token, { mode: 0o600 })
+  const grants = readFileSync(source.grantsFile, 'utf8')
+
+  const run = succeeds(await cli(['ls', '--vault-password-stdin'], owner, `${PASSWORD}\n`, passwordCli))
+
+  expect(run.stderr).not.toContain('typevault was upgraded')
+  expect(await servingPid(source.agentSocket)).toBe(old.pid)
+  expect(readFileSync(source.sessionFile, 'utf8')).toBe(token)
+  expect(readFileSync(source.grantsFile, 'utf8')).toBe(grants)
+  expect(existsSync(join(source.sockets, 'requests'))).toBe(false)
+}, 30_000)
 
 it('replaces a daemon that holds no session when its owner unlocks', async () => {
   // given a daemon for this checkout that holds no session: here a machine member's, started without a password
