@@ -402,6 +402,24 @@ it(
 )
 
 it(
+  'passes a dash-leading request ID intact to the daemon',
+  async () => {
+    const alice = await unlockedVault()
+    const agent = { ...alice, TYPEVAULT_GRANT: await issueGrant(alice) }
+    const id = '-_AAAAAAAAAAAAAAAAAAAA'
+    const error = await fails(agent, ['request', 'gitlab', '--id', id])
+    expect(error).toContain(`waiting for request ${id}`)
+    expect(error).toContain('no such request')
+  },
+  SCENARIO_MS,
+)
+
+it('still prints request help for --help after --id, without a vault or grant', async () => {
+  const nobody = actor('nobody')
+  expect((await ok(nobody, ['request', 'gitlab', '--id', '--help'])).stdout).toContain('--id')
+})
+
+it(
   "request --id checks the name and the opener's preset before it takes a value",
   async () => {
     // given an ephemeral password request for git, whose GIT_* variables run never sets, already submitted

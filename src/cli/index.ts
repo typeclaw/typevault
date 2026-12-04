@@ -64,6 +64,14 @@ const PASSWORD_STDIN = '--vault-password-stdin'
 if (argv.slice(0, split).some(isGlobalFlag)) process.env['TYPEVAULT_GLOBAL'] = '1'
 if (argv.slice(0, split).includes(PASSWORD_STDIN)) readPasswordsFromStdin()
 const ownArgs = argv.slice(0, split).filter((arg) => !isGlobalFlag(arg) && arg !== PASSWORD_STDIN)
+if (ownArgs[0] === 'request') {
+  // The root parser doesn't know request's options. Keep a dash-leading ID (16 random bytes in base64url) from becoming
+  // a bundle of short flags; any other dash-leading token, such as --help, stays a flag.
+  for (let i = 1; i < ownArgs.length; i++) {
+    const id = ownArgs[i + 1]
+    if (ownArgs[i] === '--id' && id !== undefined && /^-[\w-]{21}$/.test(id)) ownArgs.splice(i, 2, `--id=${id}`)
+  }
+}
 const rawArgs = [...ownArgs, ...argv.slice(split)]
 const command = commandPath(main, rawArgs)
 commandIs(command)
