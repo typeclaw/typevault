@@ -82,7 +82,7 @@ describe('integrity', () => {
   it('reports a tampered entry instead of returning it', async () => {
     const vault = await open([owner])
     const { envelope } = await vault.put(stripe, signerOf(owner))
-    const file = join(root, 'vault', 'entries', `${envelope.id}.json`)
+    const file = join(vault.layout.vault, 'entries', `${envelope.id}.json`)
     writeFileSync(file, readFileSync(file, 'utf8').replace('"rev": 1', '"rev": 7'))
     const scan = await vault.scan()
     expect(scan.entries).toHaveLength(0)
@@ -154,7 +154,7 @@ describe('integrity', () => {
     await vault.scan()
     await vault.put({ ...stripe, fields: { key: { type: 'secret' as const, value: 'sk_test_456' } } }, signerOf(owner))
     await vault.scan()
-    const file = join(root, 'vault', 'entries', `${first.envelope.id}.json`)
+    const file = join(vault.layout.vault, 'entries', `${first.envelope.id}.json`)
     writeFileSync(file, JSON.stringify(first.envelope))
     const scan = await vault.scan()
     expect(scan.entries).toHaveLength(0)
@@ -181,7 +181,7 @@ describe('integrity', () => {
     const old = await vault.put(stripe, signerOf(owner))
     await vault.remove(stripe.name)
     await vault.put({ ...stripe, fields: { key: { type: 'secret' as const, value: 'sk_test_new' } } }, signerOf(owner))
-    writeFileSync(join(root, 'vault', 'entries', `${old.envelope.id}.json`), JSON.stringify(old.envelope))
+    writeFileSync(join(vault.layout.vault, 'entries', `${old.envelope.id}.json`), JSON.stringify(old.envelope))
     expect((await vault.find(stripe.name))?.payload.fields).toEqual({
       key: { type: 'secret' as const, value: 'sk_test_new' },
     })
@@ -191,7 +191,7 @@ describe('integrity', () => {
     const vault = await open([owner])
     await vault.put(stripe, signerOf(owner))
     const gen = vault.state.tiers['member']?.gen ?? 0
-    const wrap = join(root, 'vault', 'tiers', 'member', String(gen), 'owner.age')
+    const wrap = join(vault.layout.vault, 'tiers', 'member', String(gen), 'owner.age')
     writeFileSync(wrap, await seal([vault.state.owner.recipient], utf8('tvk1:bm90IGpzb24')))
     const viaTrusted = await open([await keyOf('trusted')])
     expect((await viaTrusted.find(stripe.name))?.payload.fields).toEqual({
@@ -202,7 +202,7 @@ describe('integrity', () => {
 
   it('refuses a committed symlink inside the vault tree', async () => {
     const vault = await open([owner])
-    const tiers = join(root, 'vault', 'tiers')
+    const tiers = join(vault.layout.vault, 'tiers')
     renameSync(tiers, join(root, 'tiers-real'))
     symlinkSync(join(root, 'tiers-real'), tiers)
     await expect(admin.addTier('extra')).rejects.toMatchObject({ code: 'tampered' })
@@ -210,7 +210,7 @@ describe('integrity', () => {
   })
 
   it('rejects a manifest rolled back to an older signed copy', async () => {
-    const file = join(root, 'vault', 'signers.json')
+    const file = globalLayout(envIn(root)).signersFile
     const before = readFileSync(file, 'utf8')
     await admin.setSigner('ci', generateSigningKey().signPublic, ['member'])
     await admin.removeSigner('ci')
@@ -236,7 +236,7 @@ describe('integrity', () => {
   })
 
   it('rejects a vault whose owner key changed after it was first trusted', async () => {
-    const file = join(root, 'vault', 'owner.json')
+    const file = globalLayout(envIn(root)).ownerFile
     const doc = JSON.parse(readFileSync(file, 'utf8'))
     writeFileSync(file, JSON.stringify({ ...doc, signPublic: 'AAAA' }))
     await expect(open([owner])).rejects.toMatchObject({ code: 'tampered' })

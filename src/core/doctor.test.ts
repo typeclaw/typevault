@@ -39,7 +39,7 @@ it('resolves a git merge conflict by keeping the highest valid revision', async 
     { name, fields: { key: { type: 'secret' as const, value: 'two' } }, tier: 'team' },
     signerOf(owner),
   )
-  const file = join(root, 'vault', 'entries', `${second.envelope.id}.json`)
+  const file = join(vault.layout.vault, 'entries', `${second.envelope.id}.json`)
   const ours = JSON.stringify(first.envelope, null, 2)
   const theirs = JSON.stringify(second.envelope, null, 2)
   writeFileSync(file, `<<<<<<< HEAD\n${ours}\n=======\n${theirs}\n>>>>>>> branch\n`)
@@ -126,7 +126,7 @@ it('removes the older copy when two files hold the same name', async () => {
     vault.state,
     signerOf(owner),
   )
-  writeFileSync(join(root, 'vault', 'entries', `${stale.id}.json`), JSON.stringify(stale))
+  writeFileSync(join(vault.layout.vault, 'entries', `${stale.id}.json`), JSON.stringify(stale))
 
   const report = await doctor(vault, true)
 
@@ -146,7 +146,7 @@ it('never deletes a copy that lives in another tier', async () => {
     vault.state,
     signerOf(owner),
   )
-  writeFileSync(join(root, 'vault', 'entries', `${planted.id}.json`), JSON.stringify(planted))
+  writeFileSync(join(vault.layout.vault, 'entries', `${planted.id}.json`), JSON.stringify(planted))
 
   const report = await doctor(vault, true)
 

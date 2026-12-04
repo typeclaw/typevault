@@ -33,9 +33,15 @@ it('refuses to share the session through a grant derived from it', async () => {
   const { token } = await callDaemon(layout.agentSocket, '/v1/derive', { only: [] }, Derived, { token: session })
 
   // when that grant asks to share the session with the worktree
-  const attach = callDaemon(layout.agentSocket, '/v1/attach', { vault: join(worktree, '.typevault') }, z.unknown(), {
-    token,
-  })
+  const attach = callDaemon(
+    layout.agentSocket,
+    '/v1/attach',
+    { vault: localLayout(join(worktree, '.typevault'), owner).vault },
+    z.unknown(),
+    {
+      token,
+    },
+  )
 
   // then it is refused, and the worktree stays locked
   await expect(attach).rejects.toMatchObject({ code: 'denied' })
@@ -80,13 +86,16 @@ it('ends a shared session when the session it came from dies without cleanup', a
   if (identity === undefined) throw new Error('no identity')
   const key = encodeSecretKey(await unlockIdentity(identity, PASSWORD))
   const vault = join(main, '.typevault')
-  const source = Bun.spawn([process.execPath, CLI, 'daemon', 'run', '--vault', vault, '--key-stdin', '--ttl', '10m'], {
-    cwd: base,
-    env: owner,
-    stdin: new TextEncoder().encode(key),
-    stdout: 'ignore',
-    stderr: 'pipe',
-  })
+  const source = Bun.spawn(
+    [process.execPath, CLI, 'daemon', 'run', '--project-dir', vault, '--key-stdin', '--ttl', '10m'],
+    {
+      cwd: base,
+      env: owner,
+      stdin: new TextEncoder().encode(key),
+      stdout: 'ignore',
+      stderr: 'pipe',
+    },
+  )
   await untilText(source.stderr, 'typevault daemon ready')
   succeeds(await cli(['ls'], worktree))
 

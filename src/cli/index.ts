@@ -2,6 +2,7 @@
 import { defineCommand, runCommand, runMain } from 'citty'
 
 import { TypeVaultError } from '../core/errors'
+import { validateVaultName } from '../core/layout'
 import { PACKAGE_VERSION } from '../core/version'
 import { ceiling, doctor, tier, init, key, signer } from './commands/admin'
 import { daemon } from './commands/daemon'
@@ -17,6 +18,7 @@ import { commandIs, commandPath } from './requester'
 const main = defineCommand({
   meta: { name: 'typevault', version: PACKAGE_VERSION, description: 'A CLI-first secrets vault for agents' },
   args: {
+    vault: { type: 'string', description: 'Use a named vault (default: default)' },
     global: { type: 'boolean', alias: 'g', description: 'Use the global vault instead of the project vault' },
     'vault-password-stdin': {
       type: 'boolean',
@@ -63,7 +65,18 @@ const PASSWORD_STDIN = '--vault-password-stdin'
 // the child of `run`.
 if (argv.slice(0, split).some(isGlobalFlag)) process.env['TYPEVAULT_GLOBAL'] = '1'
 if (argv.slice(0, split).includes(PASSWORD_STDIN)) readPasswordsFromStdin()
-const ownArgs = argv.slice(0, split).filter((arg) => !isGlobalFlag(arg) && arg !== PASSWORD_STDIN)
+const flags = argv.slice(0, split).filter((arg) => !isGlobalFlag(arg) && arg !== PASSWORD_STDIN)
+const ownArgs: string[] = []
+let selected: string | undefined
+for (let i = 0; i < flags.length; i++) {
+  const arg = flags[i] ?? ''
+  // These commands already use a trailing --vault for 1Password; before the command it selects TypeVault.
+  const external =
+    (ownArgs[0] === 'identity' && ownArgs[1] === 'export') || (ownArgs[0] === 'import' && ownArgs[1] === '1password')
+  if (!external && (arg === '--vault' || arg.startsWith('--vault='))) {
+    selected = arg === '--vault' ? (flags[++i] ?? '') : arg.slice('--vault='.length)
+  } else ownArgs.push(arg)
+}
 if (ownArgs[0] === 'request') {
   // The root parser doesn't know request's options. Keep a dash-leading ID (16 random bytes in base64url) from becoming
   // a bundle of short flags; any other dash-leading token, such as --help, stays a flag.
@@ -97,6 +110,7 @@ if (wantsUsage || wantsVersion) {
   try {
     checkProjectVersion()
     // no-excuse-ok: catch (top-level CLI boundary turns typed errors into a one-line message)
+    if (selected !== undefined) process.env['TYPEVAULT_VAULT'] = validateVaultName(selected)
     await runCommand(main, { rawArgs })
   } catch (error) {
     if (error instanceof TypeVaultError) {

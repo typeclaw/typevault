@@ -23,6 +23,8 @@ export const init = defineCommand({
   args: identityArgs,
   async run({ args }) {
     const env = process.env
+    if ((env['TYPEVAULT_VAULT'] ?? 'default') !== 'default')
+      throw new TypeVaultError('invalid', 'init creates default; use typevault vault add <name>')
     const founder = founderOf(await ensureIdentity(env, args))
     const global = wantsGlobal(env)
     const dir = join(process.cwd(), LOCAL_VAULT_DIR)

@@ -7,7 +7,7 @@ import { randomHex, type SecretKey } from '../core/crypto'
 import { TypeVaultError } from '../core/errors'
 import { atomicWrite, ensureDir } from '../core/fsx'
 import { claimDaemon, type DaemonClaim, refuseForeignDaemon } from '../core/holder'
-import { type Layout, localLayout } from '../core/layout'
+import { type Layout, vaultLayout } from '../core/layout'
 import { holdLock, isLockHeld } from '../core/lock'
 import { hasWorktreeOwner, loadState } from '../core/state'
 import { readSnapshot, Vault } from '../core/vault'
@@ -285,7 +285,7 @@ async function worktreeLayout(vault: Vault, env: DaemonOptions['env'], target: s
   if (!existsSync(target) || !listed.includes(realpathSync(target))) {
     throw new TypeVaultError('denied', `${target} is not this vault in a worktree of its repository`)
   }
-  const layout = localLayout(target, env)
+  const layout = vaultLayout('local', realpathSync(target), env, vault.layout.name)
   if (!hasWorktreeOwner(layout, vault.state.owner.signPublic)) {
     throw new TypeVaultError('tampered', "this worktree's vault has a different owner")
   }

@@ -85,6 +85,7 @@ it('refuses a project daemon start before creating state or run files', async ()
   )
   expect(existsSync(run)).toBe(false)
   expect(existsSync(state)).toBe(false)
+  expect(existsSync(join(project, '.typevault', 'owner.json'))).toBe(true)
 })
 
 it('refuses init before creating a vault or a device identity', async () => {
@@ -112,7 +113,7 @@ it.each(['directory', 'nested path'] as const)('guards daemon run against the ex
   if (kind === 'nested path') mkdirSync(join(worker, target), { recursive: true })
 
   // when the daemon is pointed at the vault instead of using its cwd
-  const result = await cli(['daemon', 'run', '--vault', target], worker)
+  const result = await cli(['daemon', 'run', '--project-dir', target], worker)
 
   // then it checks the selected vault's project before creating state
   expect(result.code).toBe(1)
@@ -148,3 +149,21 @@ it.each(['matching', 'absent', 'global'] as const)(
     expect(result.stdout).toContain('TIER')
   },
 )
+
+it('checks the project containing a named vault, never a package inside the container', async () => {
+  const container = join(project, '.typevault')
+  rmSync(join(container, 'owner.json'))
+  const founder = founderOf((await createIdentity('owner', 'machine')).identity)
+  await initLocalVault(container, founder, { HOME: base, TYPEVAULT_VAULT: 'ops', TYPEVAULT_STATE_DIR: state })
+  installVersion(container, PACKAGE_VERSION)
+  installVersion(project, OTHER_VERSION)
+  const args = ['--vault', 'ops', 'tier', 'ls']
+  const refused = await cli(args)
+  expect(refused.code).toBe(1)
+  expect(refused.stderr).toContain('this project uses typevault ' + OTHER_VERSION)
+  installVersion(container, OTHER_VERSION)
+  installVersion(project, PACKAGE_VERSION)
+  const matching = await cli(args)
+  expect(matching).toMatchObject({ code: 0, stderr: '' })
+  expect(matching.stdout).toContain('TIER')
+})

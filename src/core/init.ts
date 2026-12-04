@@ -37,6 +37,10 @@ export const initLocalVault = (dir: string, founder: Founder, env: Env = process
 
 async function create(layout: Layout, founder: Founder): Promise<Created> {
   refuseExisting(layout.ownerFile, layout.vault)
+  if (existsSync(join(layout.container, 'operator.json')))
+    throw new TypeVaultError('conflict', 'an old-format vault exists here; move it aside before init')
+  if (existsSync(join(layout.vault, 'remote.json')))
+    throw new TypeVaultError('unavailable', 'remote vaults are not supported yet')
   return { layout, owner: await writeVault(layout, founder) }
 }
 

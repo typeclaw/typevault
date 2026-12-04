@@ -9,7 +9,6 @@ import { PACKAGE_VERSION } from '../../core/version'
 import { servingPid, servingVersion } from '../../daemon/client'
 import { GrantStore } from '../../daemon/grants'
 import { ensureDaemon } from '../../daemon/spawn'
-import { inGlobalVault } from '../context'
 import { base, cli, otherReleaseDaemon, owner, PASSWORD, project, succeeds } from './admin.harness'
 
 it.each([
@@ -77,7 +76,7 @@ it.each([
   const outside = join(base, 'outside.txt')
   writeFileSync(outside, 'keep me')
   succeeds(await cli(['passwd', '--vault-password-stdin'], owner, `${PASSWORD}\nnew password\n`))
-  const vault = join(project, '.typevault')
+  const vault = localLayout(join(project, '.typevault'), owner).vault
   plant(vault, outside)
 
   // when the owner unlocks
@@ -284,7 +283,10 @@ it('does not list through an old global session for a project lookup hint', asyn
   await otherReleaseDaemon(layout)
   writeFileSync(layout.sessionFile, issueSavedGrant(layout), { mode: 0o600 })
 
-  expect(await inGlobalVault({ ...owner, HOME: base }, ['missing'])).toEqual([])
+  const miss = await cli(['get', 'missing', '--vault-password-stdin'], { ...owner, HOME: base }, `${PASSWORD}\n`)
+  expect(miss.code).toBe(1)
+  expect(miss.stderr).toContain('no entry')
+  expect(miss.stderr).not.toContain('global vault')
   expect(existsSync(join(layout.sockets, 'requests'))).toBe(false)
 })
 

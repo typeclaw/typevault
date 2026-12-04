@@ -99,7 +99,7 @@ describe('a state directory shared by openers', () => {
       founder: await createMachineIdentity({ name: 'x' }),
     })
     for (const file of ['owner.json', 'tiers.json', 'members.json', 'signers.json', 'ceilings.json']) {
-      copyFileSync(join(other, file), join(dir, file))
+      copyFileSync(join(localLayout(other).vault, file), join(localLayout(dir).vault, file))
     }
 
     // when an opener with a home it never used before opens it
@@ -130,7 +130,7 @@ describe('a state directory shared by openers', () => {
     }
 
     // then there is one chain and one anchors file
-    expect(readdirSync(join(dir, 'audit-anchors'))).toHaveLength(1)
+    expect(readdirSync(join(localLayout(dir).vault, 'audit-anchors'))).toHaveLength(1)
     expect(openers.map((opener) => verifyAudit(opener))).toEqual([
       { ok: true, records: 2 },
       { ok: true, records: 2 },
@@ -168,7 +168,7 @@ describe('a state directory shared by openers', () => {
     }
 
     // then each host keeps its own anchors file
-    expect(readdirSync(join(dir, 'audit-anchors'))).toHaveLength(2)
+    expect(readdirSync(join(localLayout(dir).vault, 'audit-anchors'))).toHaveLength(2)
   })
 })
 
@@ -514,3 +514,11 @@ async function untilLine(stream: ReadableStream<Uint8Array>, text: string): Prom
   }
   throw new Error(`stream ended before "${text}": ${seen}`)
 }
+
+it('refuses a shared state directory pinned to a different named vault', async () => {
+  // given two vaults with distinct owners and private state
+  const founder = await provision()
+  await initVault({ dir, stateDir: join(base, 'ops-state'), vault: 'ops', founder })
+  // when ops is opened through the state pinned to default, the pin still wins
+  await expect(openVault({ dir, stateDir, vault: 'ops', key: founder.key })).rejects.toMatchObject({ code: 'tampered' })
+})

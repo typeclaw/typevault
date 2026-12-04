@@ -32,7 +32,7 @@ async function setup() {
     const { identity } = await createIdentity(name, 'machine')
     await (await manage()).addMember(name, { ...founderOf(identity).member, owner: true, tiers: [] })
   }
-  const remote = localLayout(layout.vault, { XDG_CONFIG_HOME: join(root, 'remote') })
+  const remote = localLayout(layout.container, { XDG_CONFIG_HOME: join(root, 'remote') })
   const trusted = loadState(remote, {}).owner.signPublic
   return { layout, remote, manage, trusted, env, key: alice.key }
 }
@@ -166,7 +166,7 @@ it('advances through missed handovers but never back to a pinned ancestor', asyn
   cpSync(backup, layout.vault, { recursive: true })
   rmSync(remote.revisionsFile) // Test the owner pin independently of manifest sequence marks.
   expect(() => loadState(remote, pin)).toThrow(expect.objectContaining({ code: 'tampered' }))
-  const fresh = localLayout(layout.vault, { XDG_CONFIG_HOME: join(root, 'fresh') })
+  const fresh = localLayout(layout.container, { XDG_CONFIG_HOME: join(root, 'fresh') })
   expect(() => loadState(fresh, { TYPEVAULT_OWNER: next.owner.signPublic })).toThrow(
     expect.objectContaining({ code: 'tampered' }),
   )
@@ -176,13 +176,13 @@ it("keeps a state directory's audit chain across owner rotations", async () => {
   // given a vault whose audit anchors live under an explicit state directory
   const { layout, manage } = await setup()
   const env = { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') }
-  const before = localLayout(layout.vault, env).anchorsFile
+  const before = localLayout(layout.container, env).anchorsFile
 
   // when the owner key rotates
   await (await manage()).removeMember('bob')
 
   // then the anchors already committed for this chain are still the ones checked
-  expect(localLayout(layout.vault, env).anchorsFile).toBe(before)
+  expect(localLayout(layout.container, env).anchorsFile).toBe(before)
 })
 
 it('rejects a shortened owner history after trusting the current owner', async () => {
@@ -202,7 +202,7 @@ it('rejects a shortened owner history after trusting the current owner', async (
 it('verifies the audit log against the validated owner chain, not a later owner.json', async () => {
   // given an anchored log under a state directory, and the owner chain validated for it
   const { layout } = await setup()
-  const state = localLayout(layout.vault, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') })
+  const state = localLayout(layout.container, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') })
   await appendAudit(state, { action: 'read', mode: 'direct', entries: ['openai'] })
   await anchorAudit(state, state.anchorsFile)
   const anchors = state.anchorsFileFor(loadState(state, {}).origin)
@@ -261,7 +261,7 @@ it('refuses to rotate when only the owner history changed underneath it', async 
 it('selects the committed anchors through a current-owner pin even when the owner history is forged', async () => {
   // given an anchor committed under the vault's audit chain, then a rotation
   const { layout, manage } = await setup()
-  const anchored = localLayout(layout.vault, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') })
+  const anchored = localLayout(layout.container, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') })
   await appendAudit(anchored, { action: 'read', mode: 'direct', entries: ['openai'] })
   await anchorAudit(anchored, anchored.anchorsFile)
   await (await manage()).removeMember('bob')
@@ -273,7 +273,7 @@ it('selects the committed anchors through a current-owner pin even when the owne
   const from = { ...(await publicKeyOf(forger)), handovers: [] }
   const forged = handover(from, forger, { recipient, signPublic })
   writeFileSync(layout.ownerFile, ownerDoc({ recipient, signPublic }, forged, genuine.audit))
-  const fresh = localLayout(layout.vault, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'fresh') })
+  const fresh = localLayout(layout.container, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'fresh') })
   const { origin } = loadState(fresh, { TYPEVAULT_OWNER: signPublic })
 
   // then the chain the current owner signed still names the committed anchors, so the missing log is reported
@@ -284,7 +284,7 @@ it('selects the committed anchors through a current-owner pin even when the owne
 it('reports anchors left under another audit chain when a fresh state directory accepts a stripped owner', async () => {
   // given an anchor committed under the vault's audit chain, then a rotation
   const { layout, manage } = await setup()
-  const anchored = localLayout(layout.vault, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') })
+  const anchored = localLayout(layout.container, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') })
   await appendAudit(anchored, { action: 'read', mode: 'direct', entries: ['openai'] })
   await anchorAudit(anchored, anchored.anchorsFile)
   await (await manage()).removeMember('bob')
@@ -292,7 +292,7 @@ it('reports anchors left under another audit chain when a fresh state directory 
   // when owner.json is stripped to look never rotated, and a fresh state directory pinned to the current owner loads it
   const { recipient, signPublic } = readOwner(layout)
   writeFileSync(layout.ownerFile, ownerDoc({ recipient, signPublic }))
-  const fresh = localLayout(layout.vault, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'fresh') })
+  const fresh = localLayout(layout.container, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'fresh') })
   const { origin } = loadState(fresh, { TYPEVAULT_OWNER: signPublic })
 
   // then verification reports the committed anchors it can't account for instead of an empty, healthy chain
@@ -305,7 +305,7 @@ it('reports anchors left under another audit chain when a fresh state directory 
 it('reports a state-directory chain under another audit identity, and still checkpoints its own', async () => {
   // given a vault's own anchored chain, and a second chain's anchors file committed beside it
   const { layout } = await setup()
-  const state = localLayout(layout.vault, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') })
+  const state = localLayout(layout.container, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') })
   await appendAudit(state, { action: 'read', mode: 'direct', entries: ['openai'] })
   await anchorAudit(state, state.anchorsFile)
   const own = readFileSync(state.anchorsFile, 'utf8')
@@ -324,7 +324,7 @@ it('reports a state-directory chain under another audit identity, and still chec
 it('checkpoints a state-directory chain only where the validated state names it', async () => {
   // given the destination a validated state names, then an owner.json naming another audit chain
   const { layout } = await setup()
-  const state = localLayout(layout.vault, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') })
+  const state = localLayout(layout.container, { XDG_CONFIG_HOME: root, TYPEVAULT_STATE_DIR: join(root, 'state') })
   const validated = state.anchorsFileFor(loadState(state, {}).origin)
   writeFileSync(layout.ownerFile, ownerDoc(await publicKeyOf(await generateSecretKey({ kind: 'owner' }))))
 
@@ -377,6 +377,6 @@ it('rejects a handover signed by an unrelated key without changing trust', async
   // then an already trusting machine refuses it and leaves its pin unchanged
   expect(() => loadState(remote, {})).toThrow(expect.objectContaining({ code: 'tampered' }))
   expect(JSON.parse(readFileSync(remote.trustFile, 'utf8')).ownerSignPublic).toBe(trusted)
-  const stateDir = localLayout(layout.vault, { TYPEVAULT_STATE_DIR: join(root, 'state') })
+  const stateDir = localLayout(layout.container, { TYPEVAULT_STATE_DIR: join(root, 'state') })
   expect(() => stateDir.anchorsFile).toThrow(expect.objectContaining({ code: 'tampered' }))
 })

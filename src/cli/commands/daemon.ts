@@ -56,7 +56,7 @@ export const daemon = defineCommand({
       args: {
         'key-stdin': { type: 'boolean', description: 'Read an unlocked member key from stdin (used by unlock)' },
         ttl: { type: 'string', description: 'Stop after this long, e.g. 8h (used by unlock)' },
-        vault: {
+        'project-dir': {
           type: 'string',
           description: 'The project vault to serve, instead of the one found here (used by unlock)',
         },
@@ -71,7 +71,7 @@ export const daemon = defineCommand({
         // Consume the launcher marker before doing any work that could spawn another process.
         delete env[INTERNAL_WORKER]
         if (!worker) {
-          if (args.vault !== undefined) requireProjectVersion(projectRootOf(args.vault))
+          if (args['project-dir'] !== undefined) requireProjectVersion(projectRootOf(args['project-dir']))
           else if (!wantsGlobal(env)) requireCurrentProjectVersion(env, process.cwd())
         }
         const promptPort = promptPortOf(env['TYPEVAULT_PROMPT_PORT'])
@@ -80,7 +80,7 @@ export const daemon = defineCommand({
         const ttlMs = args.ttl === undefined ? undefined : parseTtl(args.ttl)
         const sourceLock = args['source-lock']
         const running = await startDaemon({
-          layout: args.vault === undefined ? layoutFrom(env) : localLayout(args.vault, env),
+          layout: args['project-dir'] === undefined ? layoutFrom(env) : localLayout(args['project-dir'], env),
           env,
           keys: fromStdin ? [decodeSecretKey(await readStdin())] : machineKeys(env),
           prompt: {

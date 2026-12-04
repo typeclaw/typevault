@@ -25,6 +25,8 @@ export type ClientOptions = {
   readonly grant?: string
   /** The global vault's directory. Defaults to `TYPEVAULT_DIR`; without one the vault is chosen like the CLI's. */
   readonly dir?: string
+  /** Named vault inside the container. Defaults to TYPEVAULT_VAULT, else default. */
+  readonly vault?: string
   /** Use the global vault instead of the project's, like the CLI's `-g`. Defaults to `TYPEVAULT_GLOBAL`. */
   readonly global?: boolean
   /** Without a grant, open the vault with this machine's own keys (owner, issuers). Off by default. */
@@ -51,6 +53,7 @@ export async function createClient(options: ClientOptions = {}): Promise<Access>
   const env: Env = {
     ...base,
     TYPEVAULT_GRANT: grant,
+    ...(options.vault === undefined ? {} : { TYPEVAULT_VAULT: options.vault }),
     ...(options.dir === undefined ? {} : { TYPEVAULT_DIR: options.dir }),
     ...(options.global === undefined ? {} : { TYPEVAULT_GLOBAL: options.global ? '1' : '' }),
     ...(options.stateDir === undefined ? {} : { TYPEVAULT_STATE_DIR: options.stateDir }),

@@ -76,7 +76,7 @@ it('rejects a project vault whose owner was replaced, even with a key from the e
   for (const file of ['owner.json', 'tiers.json', 'members.json', 'signers.json', 'ceilings.json']) {
     copyFileSync(join(other.vault, file), join(project.vault, file))
   }
-  const layout = localLayout(project.vault, keyEnv)
+  const layout = localLayout(project.container, keyEnv)
 
   // then opening it is refused instead of trusting the new owner
   await expect(Vault.open(layout, machineKeys(keyEnv), keyEnv)).rejects.toMatchObject({ code: 'tampered' })
@@ -90,7 +90,7 @@ describe('two clones of one project vault', () => {
   beforeEach(async () => {
     ;({ layout: first, owner } = await initLocalVault(join(base, 'a', '.typevault'), await machineFounder(), env))
     await new Admin(await Vault.open(first, [owner], env)).addTier('member')
-    cpSync(first.vault, join(base, 'b', '.typevault'), { recursive: true })
+    cpSync(first.container, join(base, 'b', '.typevault'), { recursive: true })
     second = localLayout(join(base, 'b', '.typevault'), env)
   })
 

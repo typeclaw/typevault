@@ -55,7 +55,7 @@ it('never takes the global vault in the home directory for a project vault above
   expect(() => layoutFrom(env, project)).toThrow(expect.objectContaining({ code: 'not_found' }))
   expect(layoutFrom({ ...env, TYPEVAULT_GLOBAL: '1' }, project)).toMatchObject({
     scope: 'global',
-    vault: join(base, '.typevault'),
+    vault: join(base, '.typevault', 'vaults', 'default'),
     root: global.root,
   })
 })
@@ -79,8 +79,11 @@ it('refuses a live connection to a vault whose owner is not the pinned one', asy
 it('selects the global vault with -g even inside a project', async () => {
   await initLocalVault(join(project, '.typevault'), await machineFounder(), env)
 
+  await initGlobalVault(await machineFounder(), env)
   expect(layoutFrom({ ...env, TYPEVAULT_GLOBAL: '1' }, project).scope).toBe('global')
-  expect(layoutFrom({ TYPEVAULT_DIR: join(base, 'elsewhere') }, project).vault).toBe(join(base, 'elsewhere'))
+  expect(findLayout({ TYPEVAULT_DIR: join(base, 'elsewhere') }, project)?.vault).toBe(
+    join(base, 'elsewhere', 'vaults', 'default'),
+  )
 })
 
 it.each(['0', 'false', 'FALSE'])('does not select the global vault for TYPEVAULT_GLOBAL=%s', async (value) => {

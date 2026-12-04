@@ -11,8 +11,8 @@ import type { Env } from './context'
 const VersionSchema = z.object({ version: z.string() })
 
 export function requireCurrentProjectVersion(env: Env, cwd: string): void {
-  const vault = findLocalVault(cwd, env)
-  if (vault !== undefined) requireProjectVersion(dirname(vault))
+  const container = findLocalVault(cwd, env)
+  if (container !== undefined) requireProjectVersion(dirname(container))
 }
 
 /** The nearest installed package wins, including a workspace's hoisted dependency. Read metadata, never code. */

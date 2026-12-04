@@ -32,6 +32,8 @@ export type GrantRequest = {
 export type AdminOptions = {
   /** The global vault's directory. Defaults to `TYPEVAULT_DIR`; without one the vault is chosen like the CLI's. */
   readonly dir?: string
+  /** Named vault inside the container. Defaults to TYPEVAULT_VAULT, else default. */
+  readonly vault?: string
   /** Use the global vault instead of the project's, like the CLI's `-g`. Defaults to `TYPEVAULT_GLOBAL`. */
   readonly global?: boolean
   /** Which admin socket to use (`admin-<ceiling>.sock`). Defaults to `TYPEVAULT_CEILING`, else `default`. */
@@ -57,6 +59,7 @@ export type AdminClient = {
 export function createAdmin(options: AdminOptions = {}): AdminClient {
   const env: Env = {
     ...(options.env ?? process.env),
+    ...(options.vault === undefined ? {} : { TYPEVAULT_VAULT: options.vault }),
     ...(options.dir === undefined ? {} : { TYPEVAULT_DIR: options.dir }),
     ...(options.global === undefined ? {} : { TYPEVAULT_GLOBAL: options.global ? '1' : '' }),
     ...(options.ceiling === undefined ? {} : { TYPEVAULT_CEILING: options.ceiling }),

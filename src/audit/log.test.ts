@@ -104,6 +104,7 @@ it('refuses to anchor through a symlinked vault', async () => {
   const outside = join(layout.root, 'outside')
   mkdirSync(outside)
   rmSync(layout.vault, { recursive: true, force: true })
+  mkdirSync(dirname(layout.vault), { recursive: true })
   symlinkSync(outside, layout.vault)
   await expect(anchorAudit(layout)).rejects.toThrow('is a symlink')
   expect(readdirSync(outside)).toEqual([])

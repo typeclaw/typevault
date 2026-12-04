@@ -32,7 +32,10 @@ export async function unlockRequest(purpose: string, layout: Layout | undefined)
     purpose,
     ...(program === undefined ? {} : { program }),
     vault:
-      layout?.scope === 'global' ? 'the global vault' : basename(layout === undefined ? cwd : dirname(layout.vault)),
+      (layout?.scope === 'global'
+        ? 'the global vault'
+        : basename(layout === undefined ? cwd : dirname(layout.container))) +
+      (layout !== undefined && layout.name !== 'default' ? '/' + layout.name : ''),
     where,
     command: commandOf(command.args),
     ...(reason === undefined ? {} : { reason }),

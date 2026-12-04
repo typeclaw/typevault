@@ -1,6 +1,8 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 
+import { assertNoSymlinks } from './fsx'
+
 /** git's own variables (set inside hooks, say) would point it at another repository than the vault's. */
 const gitEnv = (): Record<string, string | undefined> =>
   Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
@@ -39,6 +41,7 @@ export async function worktreeVaults(vault: string): Promise<readonly string[]> 
   const repository = realpathSync(resolve(dirname(own), common))
   const vaults: string[] = []
   for (const checkout of checkouts) {
+    assertNoSymlinks(checkout, path)
     const candidate = join(checkout, path)
     if (!existsSync(join(candidate, 'owner.json')) || realpathSync(candidate) === own) continue
     // A copied .git can still list the original repository's worktrees. They must point back to this repository.

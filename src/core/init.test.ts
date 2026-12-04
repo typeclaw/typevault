@@ -29,7 +29,7 @@ it('keeps every key of a project vault inside it, sealed, with only checkout sta
   const { layout } = await initLocalVault(join(base, 'project', '.typevault'), await founder('human'), env)
 
   // then the committable part holds the owner wrap and the founder's sealed key, and nothing else is shared
-  expect(layout.vault).toBe(join(base, 'project', '.typevault'))
+  expect(layout.vault).toBe(join(base, 'project', '.typevault', 'vaults', 'default'))
   expect(layout.root.startsWith(join(base, 'config', 'typevault', 'checkouts'))).toBe(true)
   expect(readdirSync(layout.vault).sort()).toEqual([
     'ceilings.json',
@@ -52,7 +52,7 @@ it('keeps the global vault in the home directory, apart from the identity and pr
   const { layout } = await initGlobalVault(await founder('machine'), env)
 
   // then it lives in ~/.typevault, all of it committable, and its private state lives under the config directory
-  expect(layout.vault).toBe(join(base, '.typevault'))
+  expect(layout.vault).toBe(join(base, '.typevault', 'vaults', 'default'))
   expect(readdirSync(layout.vault)).toContain('owner.json')
   expect(readdirSync(layout.vault)).not.toContain('trust.json')
   expect(layout.trustFile.startsWith(join(base, 'config', 'typevault', 'checkouts'))).toBe(true)
