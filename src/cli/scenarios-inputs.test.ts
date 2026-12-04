@@ -6,6 +6,7 @@ import { anchorAudit, appendAudit } from '../audit/log'
 import { createIdentity, encodeMemberPublic, memberPublicOfIdentity } from '../core/identity'
 import { localLayout } from '../core/layout'
 import { ownerDoc, readOwner } from '../core/owner-trust'
+import { PACKAGE_VERSION } from '../core/version'
 import {
   type Actor,
   actor,
@@ -140,6 +141,40 @@ it(
     // then stdout is still the (empty) list, and stderr counts what is missing from it
     expect(JSON.parse(listed.stdout)).toEqual([])
     expect(listed.stderr).toContain('1 entry file(s)')
+  },
+  SCENARIO_MS,
+)
+
+it(
+  'lists through an unlocked session when the daemon is slow to answer pings',
+  async () => {
+    const alice = actor('alice')
+    await ok(alice, withPassword('init', '--name', 'alice'), line(crypto.randomUUID()))
+    const layout = localLayout(join(project, '.typevault'), alice)
+    const token = crypto.randomUUID()
+    writeFileSync(layout.sessionFile, token, { mode: 0o600 })
+    const daemon = Bun.serve({
+      unix: layout.agentSocket,
+      async fetch(request) {
+        const path = new URL(request.url).pathname
+        if (path === '/v1/ping') {
+          await Bun.sleep(1_250)
+          return Response.json({ ok: true, pid: process.pid, version: PACKAGE_VERSION })
+        }
+        if (request.headers.get('authorization') === `Bearer ${token}`) {
+          if (path === '/v1/list') return Response.json([])
+          if (path === '/v1/unreadable') return Response.json({ count: 0 })
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
+
+    try {
+      const listed = await ok(alice, ['ls', '--json'])
+      expect(JSON.parse(listed.stdout)).toEqual([])
+    } finally {
+      await daemon.stop(true)
+    }
   },
   SCENARIO_MS,
 )
