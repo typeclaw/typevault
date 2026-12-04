@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 
 import { appendAudit, type AuditEvent } from '../audit/log'
+import { migrateVault } from '../cli/migrate-vault'
 import { signerAuthority } from '../core/entries'
 import { TypeVaultError } from '../core/errors'
 import type { Layout } from '../core/layout'
@@ -49,6 +50,7 @@ export class SealedAccess implements Access {
   }
 
   async #vault(): Promise<Vault> {
+    if (this.#layout) await migrateVault(this.#layout, this.#env)
     if (this.#layout === undefined || !existsSync(this.#layout.ownerFile)) {
       throw new TypeVaultError('unavailable', 'writing with a sealed grant needs the vault directory')
     }

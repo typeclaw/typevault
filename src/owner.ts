@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 
 import { ScopedVault } from './access/scoped'
 import type { Access } from './access/types'
+import { migrateVault } from './cli/migrate-vault'
 import { Admin } from './core/admin'
 import { decodeSecretKey, encodeSecretKey } from './core/crypto'
 import { TypeVaultError } from './core/errors'
@@ -86,6 +87,7 @@ export async function initVault(
   if (member.kind !== 'machine') throw new TypeVaultError('invalid', 'the founder must be a machine identity')
   const env = envOf(options)
   const layout = localLayout(options.dir, env)
+  await migrateVault(layout, env)
   // Initializing resets the state directory's runtime state: no daemon may be using it, here or on another machine.
   const release = holdLock(layout.daemonLock)
   if (release === undefined) {
@@ -110,6 +112,7 @@ export async function initVault(
 export async function openVault(options: VaultLocation & { readonly key: string }): Promise<OwnerVault> {
   const env = envOf(options)
   const layout = localLayout(options.dir, env)
+  await migrateVault(layout, env)
   if (options.vault !== undefined || existsSync(layout.vault)) requireLocal(layout)
   if (!existsSync(layout.ownerFile)) throw new TypeVaultError('no_vault', `no vault at ${options.dir}`)
   const key = decodeSecretKey(options.key)

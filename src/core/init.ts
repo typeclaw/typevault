@@ -29,13 +29,13 @@ export type Created = { readonly layout: Layout; readonly owner: SecretKey }
  * the clear: it exists only wrapped to owner members, so the founder's password and Secret Key are the recovery path.
  */
 export const initGlobalVault = (founder: Founder, env: Env = process.env): Promise<Created> =>
-  create(globalLayout(env), founder)
+  initLayout(globalLayout(env), founder)
 
 /** Creates an empty project vault at `dir`, all of it safe to commit. */
 export const initLocalVault = (dir: string, founder: Founder, env: Env = process.env): Promise<Created> =>
-  create(localLayout(dir, env), founder)
+  initLayout(localLayout(dir, env), founder)
 
-async function create(layout: Layout, founder: Founder): Promise<Created> {
+export async function initLayout(layout: Layout, founder: Founder): Promise<Created> {
   refuseExisting(layout.ownerFile, layout.vault)
   if (existsSync(join(layout.container, 'operator.json')))
     throw new TypeVaultError('conflict', 'an old-format vault exists here; move it aside before init')

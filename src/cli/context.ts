@@ -36,6 +36,7 @@ import {
   stopDaemon,
   worktreeSessions,
 } from '../daemon/spawn'
+import { migrateVault } from './migrate-vault'
 import { note } from './output'
 import { ownerChange } from './owner-change'
 import { type Passwords, passwords, passwordsFromStdin } from './password'
@@ -58,6 +59,12 @@ export function findLayout(env: Env, cwd: string = process.cwd()): Layout | unde
   if (wantsGlobal(env)) return globalLayout(selected)
   const dir = findLocalVault(cwd, env)
   return dir === undefined ? undefined : localLayout(dir, selected)
+}
+
+/** Upgrade the selected container before a CLI command or SDK operation touches it. */
+export async function prepareVault(env: Env): Promise<string | undefined> {
+  const layout = findLayout(env)
+  return layout ? migrateVault(layout, env) : undefined
 }
 
 export function layoutFrom(env: Env, cwd: string = process.cwd()): Layout {
@@ -318,8 +325,9 @@ export const accessOf = async (env: Env): Promise<Access> => (await resolveAcces
 
 /** A call on this process's admin socket (`TYPEVAULT_CEILING`, default `default`), starting the daemon if needed. */
 export async function adminCall<T>(env: Env, path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
+  await prepareVault(env)
   const layout = layoutFrom(env)
-  await ensureDaemon(layout, env)
   await checkOwnerPin(layout, env)
+  await ensureDaemon(layout, env)
   return callDaemon(layout.adminSocket(env['TYPEVAULT_CEILING'] ?? 'default'), path, body, schema)
 }

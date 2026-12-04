@@ -6,6 +6,9 @@ import { validateVaultName } from '../core/layout'
 /** A missing suffix is the original wire format, and always means default. */
 export const vaultSuffix = (name: string): string => (name === 'default' ? '' : '.' + name)
 
+export const isSealedGrant = (raw: string | undefined): boolean =>
+  raw?.startsWith('tvg1:') === true || raw?.startsWith('@') === true
+
 export function grantText(raw: string): string {
   if (!raw.startsWith('@')) return raw
   try {

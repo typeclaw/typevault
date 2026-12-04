@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, mkdirSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdtempSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 
@@ -83,6 +83,30 @@ describe('sdk', () => {
     expect((await client.get(n('openai'))).fields).toEqual({
       key: { type: 'secret' as const, value: 'sk-test-openai' },
     })
+  })
+
+  it('reads an unsuffixed sealed grant from a read-only legacy checkout without migrating it', async () => {
+    const grant = await createAdmin(at(root)).grant({ tiers: ['member'], sealed: true })
+    expect(grant.split('.')).toHaveLength(2)
+    const project = join(root, 'ci')
+    const container = join(project, '.typevault')
+    cpSync(globalLayout(envIn(root)).vault, container, { recursive: true })
+    const env = { HOME: root, XDG_CONFIG_HOME: join(root, 'ci-config'), TYPEVAULT_GRANT: grant }
+    chmodSync(container, 0o555)
+    try {
+      const access = await createClient({ dir: container, env })
+      expect((await access.get(n('openai'))).fields).toMatchObject({ key: { value: 'sk-test-openai' } })
+      const got = await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} get openai --reveal`
+        .cwd(project)
+        .env(env)
+        .quiet()
+        .text()
+      expect(got.trim()).toBe('sk-test-openai')
+      expect(existsSync(join(container, 'owner.json'))).toBe(true)
+      expect(existsSync(env.XDG_CONFIG_HOME)).toBe(false)
+    } finally {
+      chmodSync(container, 0o755)
+    }
   })
 
   it('lists and revokes grants by label', async () => {

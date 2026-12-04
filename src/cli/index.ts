@@ -1,17 +1,18 @@
 #!/usr/bin/env bun
 import { defineCommand, runCommand, runMain } from 'citty'
 
-import { grantVault } from '../access/grant-vault'
+import { grantVault, isSealedGrant } from '../access/grant-vault'
 import { TypeVaultError } from '../core/errors'
 import { validateVaultName } from '../core/layout'
 import { PACKAGE_VERSION } from '../core/version'
+import { lockedAfterUpgrade, LOCKED_MESSAGE } from '../daemon/spawn'
 import { ceiling, doctor, tier, init, key, signer } from './commands/admin'
 import { daemon } from './commands/daemon'
 import { get, ls, mv, otp, rm, set, whoami } from './commands/entries'
 import { audit, grant } from './commands/grant'
 import { identity, joinCommand, lock, member, passwd, touchId, unlock } from './commands/members'
 import { importCommand, redact, request, run, scrub } from './commands/run'
-import { wantsGlobal } from './context'
+import { prepareVault, wantsGlobal } from './context'
 import { readPasswordsFromStdin } from './password'
 import { requireCurrentProjectVersion, requireProjectVersion } from './project-version'
 import { commandIs, commandPath } from './requester'
@@ -108,16 +109,23 @@ function checkProjectVersion(): void {
 if (wantsUsage || wantsVersion) {
   await runMain(main, { rawArgs: ownArgs })
 } else {
+  let lockReason: string | undefined
   try {
     checkProjectVersion()
     // no-excuse-ok: catch (top-level CLI boundary turns typed errors into a one-line message)
     if (selected !== undefined) process.env['TYPEVAULT_VAULT'] = validateVaultName(selected)
     const grant = process.env['TYPEVAULT_GRANT']?.trim()
     if (grant) process.env['TYPEVAULT_VAULT'] = grantVault(grant, process.env['TYPEVAULT_VAULT'])
-    await runCommand(main, { rawArgs })
+    const bundledRead = isSealedGrant(grant) && ['ls','get','otp','whoami','run','redact','scrub'].includes(ownArgs[0] ?? '')
+    if (!bundledRead) lockReason = await prepareVault(process.env)
+    if (!(lockReason && command.words[0] === 'daemon' && command.words[1] === 'stop')) await runCommand(main, {rawArgs})
   } catch (error) {
     if (error instanceof TypeVaultError) {
-      process.stderr.write(`typevault: ${error.message}\n`)
+      const message =
+        lockReason && error.code === 'locked' && error.message === LOCKED_MESSAGE
+          ? lockedAfterUpgrade(lockReason).message
+          : error.message
+      process.stderr.write(`typevault: ${message}\n`)
       process.exit(1)
     }
     // citty's usage errors (unknown command, missing argument): its own runner prints usage for them.

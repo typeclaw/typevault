@@ -1,5 +1,6 @@
+import { isSealedGrant } from './access/grant-vault'
 import type { Access } from './access/types'
-import { type Env, resolveAccess } from './cli/context'
+import { type Env, prepareVault, resolveAccess } from './cli/context'
 import { TypeVaultError } from './core/errors'
 
 export type { Access, EntrySummary, EntryValue, SetInput } from './access/types'
@@ -59,5 +60,6 @@ export async function createClient(options: ClientOptions = {}): Promise<Access>
     ...(options.stateDir === undefined ? {} : { TYPEVAULT_STATE_DIR: options.stateDir }),
     ...(options.runDir === undefined ? {} : { TYPEVAULT_RUN_DIR: options.runDir }),
   }
+  if (!isSealedGrant(grant)) await prepareVault(env)
   return (await resolveAccess(env)).access
 }

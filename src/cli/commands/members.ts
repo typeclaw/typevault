@@ -256,9 +256,7 @@ export const unlock = defineCommand({
 export const lock = defineCommand({
   meta: { name: 'lock', description: 'Lock this vault now: stops the daemon and ends every session and live grant' },
   async run() {
-    const layout = findLayout(process.env)
-    if (layout === undefined) throw new TypeVaultError('not_found', 'no vault here')
-    const locked = await lockVault(layout, process.env)
+    const locked = await lockVault(layoutFrom(process.env), process.env)
     print(locked ? 'locked' : 'already locked')
   },
 })
