@@ -16,6 +16,11 @@ lands in the wrong one. `-g` goes before `--` in `run`; `TYPEVAULT_GLOBAL=1` doe
 `TYPEVAULT_DIR` always selects the vault at that path as the global one. `~/.typevault` is never taken for a project
 vault, even from a directory inside your home.
 
+If the project has `typevault` installed at a different version than the CLI you ran, the CLI refuses before opening
+the vault. Use a trusted installation of the project's version. If you already trust the checkout, you can also run
+its copy with `bunx typevault` or `bun run typevault`; TypeVault never runs it for you. The check does not apply to the
+global vault (`-g`), and `lock`, `daemon stop`, and `daemon status` remain available even when versions differ.
+
 A project vault holds only ciphertext, wrapped keys and signed manifests, so commit `.typevault/` as is. Each checkout
 keeps its own trust pin, audit log and daemon under `~/.config/typevault/checkouts/<id>/`, keyed by the checkout's
 path, unless you choose the directory (below). A collaborator gets access by joining as a member, or with a grant, as with the global vault. The global vault is laid
