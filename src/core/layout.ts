@@ -118,6 +118,10 @@ export function vaultNames(container: string): string[] {
     : []
 }
 
+/** Both local vaults and remote descriptors count; an empty mount point holds neither. */
+export const hasVaultFiles = (layout: Layout): boolean =>
+  existsSync(layout.ownerFile) || existsSync(join(layout.vault, 'remote.json'))
+
 export function requireLocal(layout: Layout): Layout {
   if (existsSync(join(layout.vault, 'remote.json')))
     throw new TypeVaultError('unavailable', 'remote vaults are not supported yet')

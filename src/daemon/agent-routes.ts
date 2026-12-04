@@ -30,6 +30,7 @@ import {
 import type { PromptRequests } from './requests'
 
 export type DaemonContext = {
+  readonly vaultName: string
   readonly vault: Vault
   readonly grants: GrantStore
   /** One ScopedVault per live grant, so redaction knows every value that grant has read. */
@@ -138,7 +139,7 @@ export function agentRoutes(context: DaemonContext): Readonly<Record<string, Han
   return {
     // The PID lets `stopDaemon` signal exactly the process that answers here, never one a stale PID file names. The
     // version lets a CLI from another release tell this daemon isn't its own.
-    '/v1/ping': async () => json({ ok: true, pid: process.pid, version: PACKAGE_VERSION }),
+    '/v1/ping': async () => json({ ok: true, pid: process.pid, version: PACKAGE_VERSION, vault: context.vaultName }),
     '/v1/whoami': async (request) => {
       const { grant, access } = session(context, request)
       const { hash: _hash, ...record } = grant.record

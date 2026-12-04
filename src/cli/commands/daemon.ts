@@ -5,11 +5,12 @@ import { machineKeys } from '../../access/keys'
 import { parseTtl } from '../../access/scope'
 import { decodeSecretKey } from '../../core/crypto'
 import { TypeVaultError } from '../../core/errors'
-import { LOCAL_VAULT_DIR, localLayout } from '../../core/layout'
+import { LOCAL_VAULT_DIR, localLayout, requireLocal } from '../../core/layout'
 import { callDaemon, isDaemonAlive } from '../../daemon/client'
 import { startDaemon } from '../../daemon/daemon'
 import { ensureDaemon, INTERNAL_WORKER, restartDaemon, stopDaemon } from '../../daemon/spawn'
-import { DEFAULT_SESSION_MS, layoutFrom, wantsGlobal } from '../context'
+import { DEFAULT_SESSION_MS, findLayout, layoutFrom, wantsGlobal } from '../context'
+import { migrateVault } from '../migrate-vault'
 import { note, print, readStdin } from '../output'
 import { requireCurrentProjectVersion, requireProjectVersion } from '../project-version'
 
@@ -79,8 +80,11 @@ export const daemon = defineCommand({
         const fromStdin = args['key-stdin'] === true
         const ttlMs = args.ttl === undefined ? undefined : parseTtl(args.ttl)
         const sourceLock = args['source-lock']
+        const selected = args['project-dir'] === undefined ? findLayout(env) : localLayout(args['project-dir'], env)
+        if (selected) await migrateVault(selected, env)
+        const layout = selected ?? layoutFrom(env)
         const running = await startDaemon({
-          layout: args['project-dir'] === undefined ? layoutFrom(env) : localLayout(args['project-dir'], env),
+          layout: requireLocal(layout),
           env,
           keys: fromStdin ? [decodeSecretKey(await readStdin())] : machineKeys(env),
           prompt: {

@@ -79,6 +79,21 @@ describe('sdk', () => {
   it('reads a sealed grant without the daemon round trip', async () => {
     const grant = await createAdmin(at(root)).grant({ tiers: ['member'], sealed: true })
     expect(grant.startsWith('tvg1:')).toBe(true)
+    // An empty container in CI has no vault files, but the bundle supplies its own values.
+    const dir = join(root, 'empty')
+    mkdirSync(dir)
+    const env = { ...envIn(root), TYPEVAULT_DIR: dir, TYPEVAULT_GRANT: grant }
+    const offline = await createClient({ env })
+    expect((await offline.get(n('openai'))).fields).toMatchObject({ key: { value: 'sk-test-openai' } })
+    await expect(offline.remove(n('openai'))).rejects.toMatchObject({ code: 'unavailable' })
+    const cli = await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} ls --json`
+      .cwd(root)
+      .env(env)
+      .quiet()
+      .json()
+    expect(cli).toMatchObject([{ name: 'openai' }])
+    // The original two-part sealed format (no vault suffix) still selects default.
+    expect(grant.split('.')).toHaveLength(2)
     const client = await createClient({ grant, ...at(root) })
     expect((await client.get(n('openai'))).fields).toEqual({
       key: { type: 'secret' as const, value: 'sk-test-openai' },

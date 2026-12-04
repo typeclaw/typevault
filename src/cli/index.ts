@@ -1,9 +1,11 @@
 #!/usr/bin/env bun
+import { existsSync } from 'node:fs'
+
 import { defineCommand, runCommand, runMain } from 'citty'
 
 import { grantVault, isSealedGrant } from '../access/grant-vault'
 import { TypeVaultError } from '../core/errors'
-import { validateVaultName } from '../core/layout'
+import { hasVaultFiles, requireLocal, validateVaultName } from '../core/layout'
 import { PACKAGE_VERSION } from '../core/version'
 import { lockedAfterUpgrade, LOCKED_MESSAGE } from '../daemon/spawn'
 import { ceiling, doctor, tier, init, key, signer } from './commands/admin'
@@ -12,7 +14,8 @@ import { get, ls, mv, otp, rm, set, whoami } from './commands/entries'
 import { audit, grant } from './commands/grant'
 import { identity, joinCommand, lock, member, passwd, touchId, unlock } from './commands/members'
 import { importCommand, redact, request, run, scrub } from './commands/run'
-import { prepareVault, wantsGlobal } from './context'
+import { vault } from './commands/vault'
+import { findLayout, prepareVault, wantsGlobal } from './context'
 import { readPasswordsFromStdin } from './password'
 import { requireCurrentProjectVersion, requireProjectVersion } from './project-version'
 import { commandIs, commandPath } from './requester'
@@ -28,6 +31,7 @@ const main = defineCommand({
     },
   },
   subCommands: {
+    vault,
     init,
     join: joinCommand,
     member,
@@ -113,12 +117,23 @@ if (wantsUsage || wantsVersion) {
   try {
     checkProjectVersion()
     // no-excuse-ok: catch (top-level CLI boundary turns typed errors into a one-line message)
+    // Foreground daemons guard and prepare their own target, which need not be in the caller’s project.
+    const daemonRun = command.words[0] === 'daemon' && command.words[1] === 'run'
     if (selected !== undefined) process.env['TYPEVAULT_VAULT'] = validateVaultName(selected)
     const grant = process.env['TYPEVAULT_GRANT']?.trim()
     if (grant) process.env['TYPEVAULT_VAULT'] = grantVault(grant, process.env['TYPEVAULT_VAULT'])
-    const bundledRead = isSealedGrant(grant) && ['ls','get','otp','whoami','run','redact','scrub'].includes(ownArgs[0] ?? '')
-    if (!bundledRead) lockReason = await prepareVault(process.env)
-    if (!(lockReason && command.words[0] === 'daemon' && command.words[1] === 'stop')) await runCommand(main, {rawArgs})
+    const bundledRead =
+      isSealedGrant(grant) && ['ls', 'get', 'otp', 'whoami', 'run', 'redact', 'scrub'].includes(ownArgs[0] ?? '')
+    // add/rm prepare the vault named by their positional argument.
+    const namedTarget = command.words[0] === 'vault' && (command.words[1] === 'add' || command.words[1] === 'rm')
+    if (!daemonRun && !bundledRead && !namedTarget) lockReason = await prepareVault(process.env)
+    const deviceIdentity = ownArgs[0] === 'identity' && (ownArgs[1] === 'show' || ownArgs[1] === 'export')
+    if (!daemonRun && !deviceIdentity && ownArgs[0] !== 'vault' && ownArgs[0] !== 'init') {
+      const layout = findLayout(process.env)
+      const sealed = grant?.startsWith('tvg1:') || grant?.startsWith('@')
+      if (layout && existsSync(layout.container) && (!sealed || hasVaultFiles(layout))) requireLocal(layout)
+    }
+    if (!(lockReason && command.words[0] === 'daemon' && command.words[1] === 'stop')) await runCommand(main, { rawArgs })
   } catch (error) {
     if (error instanceof TypeVaultError) {
       const message =

@@ -464,3 +464,28 @@ it.each(['ls', 'daemon stop'])('locks an old daemon for %j on a pulled vault wit
   expect(await daemon.exited).toBe(0)
   expect(() => new GrantStore(old.grantsFile).resolve(token)).toThrow('unknown grant')
 })
+
+it.each(['select', 'add'])('migrates default with its own state when mounts select ops (%s)', async (mode) => {
+  const container = join(project, '.typevault')
+  const next = localLayout(container, owner),
+    old = vaultLayout('local', container, owner, 'default', container)
+  const pin = readFileSync(next.trustFile)
+  for (const name of readdirSync(next.vault)) renameSync(join(next.vault, name), join(container, name))
+  rmSync(join(container, 'vaults'), { recursive: true })
+  renameSync(next.root, old.root)
+  const defaultToken = issueSavedGrant(old)
+  const env = { ...owner, TYPEVAULT_STATE_DIR: join(base, 'ops-state'), TYPEVAULT_RUN_DIR: join(base, 'ops-run') }
+  if (mode === 'select') {
+    const ops = localLayout(container, { ...env, TYPEVAULT_VAULT: 'ops' })
+    mkdirSync(ops.run, { recursive: true })
+    const token = issueSavedGrant(ops)
+    succeeds(await cli(['--vault', 'ops', 'identity', 'show'], env))
+    expect(new GrantStore(ops.grantsFile).resolve(token).record.label).toBe('test grant')
+  } else {
+    succeeds(await cli(['vault', 'add', 'ops'], env))
+    expect(existsSync(join(env.TYPEVAULT_STATE_DIR, 'upgrade.lock'))).toBe(false)
+  }
+  expect(readFileSync(next.trustFile)).toEqual(pin)
+  expect(existsSync(old.root)).toBe(false)
+  expect(() => new GrantStore(next.grantsFile).resolve(defaultToken)).toThrow('unknown grant')
+})

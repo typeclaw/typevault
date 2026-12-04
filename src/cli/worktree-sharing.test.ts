@@ -106,3 +106,18 @@ it('ends a shared session when the session it came from dies without cleanup', a
   // then the worktree's session serves nothing more
   expect((await cli(['ls'], worktree)).stderr).toContain(LOCKED)
 }, 60_000)
+
+it('shares ops only with ops in another worktree', async () => {
+  succeeds(await cli(['vault', 'add', 'ops'], main))
+  succeeds(await git(['add', '.typevault'], main))
+  succeeds(await git(['commit', '-qm', 'add ops'], main))
+  const worktree = await addWorktree()
+  try {
+    succeeds(await cli(['unlock', '--vault', 'ops', '--vault-password-stdin'], main, PASSWORD + '\n'))
+    expect(succeeds(await cli(['ls', '--vault', 'ops', '--json'], worktree)).stdout.trim()).toBe('[]')
+    expect((await cli(['ls'], worktree)).stderr).toContain(LOCKED)
+  } finally {
+    await cli(['lock', '--vault', 'ops'], main)
+    await cli(['lock', '--vault', 'ops'], worktree)
+  }
+})

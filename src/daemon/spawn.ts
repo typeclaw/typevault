@@ -93,8 +93,8 @@ export async function checkDaemonUpgrade(layout: Layout, env: Env, selected = la
   return { kind: 'upgraded', reason: `${upgrade}: the vault was locked`, hadSession }
 }
 
-const hasSession = async (layout: Layout): Promise<boolean> =>
-  existsSync(layout.sessionFile) && (await isDaemonAlive(layout.agentSocket))
+export const hasSession = async (layout: Layout, alive = isDaemonAlive): Promise<boolean> =>
+  existsSync(layout.sessionFile) && (await alive(layout.agentSocket))
 
 /** State and socket overrides select this checkout only; siblings resolve their own runtime paths. */
 const siblingLayout = (vault: string, env: Env, name: string): Layout =>

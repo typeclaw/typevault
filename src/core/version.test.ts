@@ -4,8 +4,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import packageJson from '../../package.json' with { type: 'json' }
+import { agentRoutes, type DaemonContext } from '../daemon/agent-routes'
 
 describe('PACKAGE_VERSION', () => {
+  test('ping reports the configured vault and process metadata without an open vault', async () => {
+    const ping = agentRoutes({ vaultName: 'ops' } as DaemonContext)['/v1/ping']
+    if (!ping) throw new Error('missing ping route')
+    const response = await ping(new Request('http://typevault/v1/ping', { method: 'POST' }))
+    expect(await response.json()).toEqual({ ok: true, pid: process.pid, version: packageJson.version, vault: 'ops' })
+  })
+
   test('a program compiled with bun build --compile loads the daemon and reports the version', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'typevault-compiled-'))
     try {

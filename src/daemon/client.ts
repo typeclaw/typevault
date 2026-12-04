@@ -87,6 +87,24 @@ export async function servingPid(socket: string): Promise<number | undefined> {
   }
 }
 
+/** Name on a responding daemon, for listing status even with an explicit socket mount. */
+export async function servingVault(socket: string): Promise<string | undefined> {
+  try {
+    return (
+      await callDaemon(
+        socket,
+        '/v1/ping',
+        {},
+        z.object({ ok: z.literal(true), vault: z.string().default('default') }),
+        { timeoutMs: 1000 },
+      )
+    ).vault
+  } catch (error) {
+    if (error instanceof TypeVaultError && error.code === 'unavailable') return undefined
+    throw error
+  }
+}
+
 /** The version the daemon answering on `socket` reports: undefined when none answers, null when it is too old to say. */
 export async function servingVersion(socket: string): Promise<string | null | undefined> {
   const Ping = z.object({ ok: z.literal(true), version: z.string().optional() })

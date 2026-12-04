@@ -167,3 +167,13 @@ it('checks the project containing a named vault, never a package inside the cont
   expect(matching).toMatchObject({ code: 0, stderr: '' })
   expect(matching.stdout).toContain('TIER')
 })
+
+it('rejects a foreground daemon version mismatch before migrating its root-layout vault', async () => {
+  installVersion(project, OTHER_VERSION)
+  const result = await cli(['daemon', 'run'])
+  expect(result.code).toBe(1)
+  expect(result.stderr).toContain('this project uses typevault ' + OTHER_VERSION)
+  expect(existsSync(join(project, '.typevault', 'owner.json'))).toBe(true)
+  expect(existsSync(state)).toBe(false)
+  expect(existsSync(run)).toBe(false)
+})

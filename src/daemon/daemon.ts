@@ -141,6 +141,7 @@ async function serve(options: DaemonOptions, claim: DaemonClaim, releaseLock: ()
   grants.revoke((record) => record.ceiling === SESSION_CEILING)
   rmSync(layout.sessionFile, { force: true })
   const context: DaemonContext = {
+    vaultName: layout.name,
     vault,
     grants,
     sessions: new Map(),

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 import { z } from 'zod'
 
-import { grantVault } from '../access/grant-vault'
+import { grantText, grantVault } from '../access/grant-vault'
 import { machineKeys } from '../access/keys'
 import { ScopedVault } from '../access/scoped'
 import { readSealedGrant } from '../access/sealed'
@@ -19,11 +19,11 @@ import {
   unlockIdentity,
   unlockIdentityWithTouchId,
 } from '../core/identity'
-import { findLocalVault, globalLayout, type Layout, localLayout, requireLocal } from '../core/layout'
+import { findLocalVault, globalLayout, hasVaultFiles, type Layout, localLayout, requireLocal } from '../core/layout'
 import { loadState, readOwner } from '../core/state'
 import { touchIdAvailable } from '../core/touch-id'
 import { readSnapshot, Vault } from '../core/vault'
-import { callDaemon, isDaemonAlive } from '../daemon/client'
+import { callDaemon, isDaemonAlive, servingVault } from '../daemon/client'
 import { LiveAccess } from '../daemon/live-access'
 import { ownerWindowMessage } from '../daemon/owner-window'
 import { ChallengeSchema } from '../daemon/protocol'
@@ -251,15 +251,16 @@ export async function resolveAccess(env: Env): Promise<ResolvedAccess> {
     return { kind: 'direct', access: new ScopedVault(vault, [], identity) }
   }
   if (grant.startsWith('tvl1.')) {
-    const layout = layoutFrom(env)
+    const layout = await connectionLayout(env)
     await checkOwnerPin(layout, env)
     await ensureDaemon(layout, env)
     return { kind: 'live', access: new LiveAccess(layout.agentSocket, grant) }
   }
   if (grant.startsWith('tvg1:') || grant.startsWith('@')) {
-    const layout = findLayout(env)
-    if (layout && existsSync(layout.container)) requireLocal(layout)
-    return { kind: 'sealed', access: new SealedAccess(await readSealedGrant(grant), layout, env) }
+    const token = grantText(grant)
+    const layout = findLayout({ ...env, TYPEVAULT_GRANT: token })
+    if (layout && hasVaultFiles(layout)) requireLocal(layout)
+    return { kind: 'sealed', access: new SealedAccess(await readSealedGrant(token), layout, env) }
   }
   throw new TypeVaultError('invalid', 'TYPEVAULT_GRANT is not a typevault grant')
 }
@@ -323,10 +324,22 @@ export const DEFAULT_SESSION_MS = 8 * 60 * 60_000
 
 export const accessOf = async (env: Env): Promise<Access> => (await resolveAccess(env)).access
 
+/** A sandbox may mount the socket without the vault files. In that case its daemon identifies the vault. */
+async function connectionLayout(env: Env): Promise<Layout> {
+  const layout = findLayout(env)
+  if (layout && (isSet(env['TYPEVAULT_STATE_DIR']) || isSet(env['TYPEVAULT_RUN_DIR']))) {
+    const serving = await servingVault(layout.agentSocket)
+    if (serving !== undefined && serving !== layout.name)
+      throw new TypeVaultError('conflict', 'the mounted socket serves a different vault')
+    if (serving === layout.name && !existsSync(layout.container)) return layout
+  }
+  return layoutFrom(env)
+}
+
 /** A call on this process's admin socket (`TYPEVAULT_CEILING`, default `default`), starting the daemon if needed. */
 export async function adminCall<T>(env: Env, path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
   await prepareVault(env)
-  const layout = layoutFrom(env)
+  const layout = await connectionLayout(env)
   await checkOwnerPin(layout, env)
   await ensureDaemon(layout, env)
   return callDaemon(layout.adminSocket(env['TYPEVAULT_CEILING'] ?? 'default'), path, body, schema)
