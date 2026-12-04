@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, setSystemTime, spyOn } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime, spyOn } from 'bun:test'
 import {
   existsSync,
   mkdtempSync,
@@ -32,13 +32,15 @@ import { rotateOwner } from '../core/rotate'
 import { Txn } from '../core/txn'
 import { Vault } from '../core/vault'
 import { callDaemon } from './client'
-import { type RunningDaemon, startDaemon } from './daemon'
+import { periodicFetch, type RunningDaemon, startDaemon } from './daemon'
 import { GrantStore, MAX_CHAIN } from './grants'
 import { LiveAccess } from './live-access'
 import { readOutcome, settledResult } from './owner-changes'
 import { OWNER_WINDOW_MS, ownerWindowMessage } from './owner-window'
 import { AdminResultSchema, AdminWaitedSchema, AdmittedSchema, ChallengeSchema } from './protocol'
 import { PromptRequests } from './requests'
+
+mock.module('../core/secure-enclave', () => ({ hasTouchId: () => false }))
 
 // Unix socket paths are limited to ~104 bytes (108 on Windows), too short under the default temp dir on macOS and
 // Windows CI runners.
@@ -113,6 +115,42 @@ it('refuses to stop for a caller on the agent socket, which sandboxes reach', as
   expect(await callDaemon(layout.agentSocket, '/v1/ping', {}, z.object({ ok: z.literal(true) }))).toMatchObject({
     ok: true,
   })
+})
+
+it('closes admission before aborting an in-flight remote refresh on host lock', async () => {
+  await daemon.stop()
+  const remote = { ...layout, remote: { url: 'git+https://example.com/vault.git', vault: 'test' } }
+  const admitted = Promise.withResolvers<void>()
+  const admissionOnAbort = Promise.withResolvers<Response>()
+  daemon = await startDaemon({ layout: remote, env, keys: [owner], session: { ttlMs: 60_000 } }, () =>
+    periodicFetch(
+      (signal) =>
+        new Promise<void>((resolve) => {
+          admitted.resolve()
+          signal.addEventListener(
+            'abort',
+            () => {
+              admissionOnAbort.resolve(
+                fetch('http://typevault/v1/list', { unix: layout.agentSocket, method: 'POST' }).finally(resolve),
+              )
+            },
+            { once: true },
+          )
+        }),
+      (tick) => {
+        tick()
+        return () => {}
+      },
+    ),
+  )
+  const stopped = daemon.stopRequested.then(() => daemon.stop())
+  await admitted.promise
+  await callDaemon(layout.controlSocket, '/v1/shutdown', {}, z.object({ ok: z.literal(true) }))
+  await stopped
+  expect(await (await admissionOnAbort.promise).json()).toMatchObject({ error: { code: 'locked' } })
+  expect(isLockHeld(layout.daemonLock)).toBe(false)
+  expect(existsSync(layout.sessionFile)).toBe(false)
+  daemon = await startDaemon({ layout, env, keys: [owner] })
 })
 
 describe('live grants', () => {

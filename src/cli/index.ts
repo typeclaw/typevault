@@ -5,7 +5,7 @@ import { defineCommand, runCommand, runMain } from 'citty'
 
 import { grantVault, isSealedGrant } from '../access/grant-vault'
 import { TypeVaultError } from '../core/errors'
-import { hasVaultFiles, requireLocal, validateVaultName } from '../core/layout'
+import { hasVaultFiles, requireLocal, resolveRemote, validateVaultName } from '../core/layout'
 import { PACKAGE_VERSION } from '../core/version'
 import { verifyMount } from '../daemon/client'
 import { lockedAfterUpgrade, LOCKED_MESSAGE } from '../daemon/spawn'
@@ -134,8 +134,18 @@ if (wantsUsage || wantsVersion) {
       const layout = findLayout(process.env)
       const socketOrBundle = grant || ownArgs[0] === 'grant'
       if (layout && existsSync(layout.container) && (!socketOrBundle || hasVaultFiles(layout))) {
-        requireLocal(layout)
-        await verifyMount(layout, process.env)
+        const resolved = resolveRemote(layout, process.env)
+        const serving = await verifyMount(resolved, process.env)
+        const socketOnly = resolved.remote && grant?.startsWith('tvl1.') && !existsSync(resolved.ownerFile) && serving
+        if (!socketOnly && (!resolved.remote || ownArgs[0] !== 'unlock')) requireLocal(resolved)
+        if (
+          resolved.remote &&
+          grant &&
+          !['ls', 'get', 'run', 'otp', 'redact', 'whoami', 'set', 'mv', 'rm', 'request', 'import', 'scrub'].includes(
+            ownArgs[0] ?? '',
+          )
+        )
+          throw new TypeVaultError('denied', 'use a host session for remote vault management')
       }
     }
     if (!(lockReason && command.words[0] === 'daemon' && command.words[1] === 'stop'))

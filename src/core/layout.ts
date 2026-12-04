@@ -3,13 +3,17 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
+import { z } from 'zod'
+
 import { sha256Hex } from './crypto'
 import { utf8 } from './encoding'
 import { TypeVaultError } from './errors'
 import { assertNoSymlinks } from './fsx'
-import { auditChainOf, readOwnerFile } from './owner-trust'
+import { readJsonFile } from './json-file'
+import { auditChainOf, readOwnerFile, type Owner } from './owner-trust'
 
 export type Layout = {
+  readonly remote?: Remote
   readonly name: string
   /** Directory containing vaults/. */
   readonly container: string
@@ -122,9 +126,62 @@ export function vaultNames(container: string): string[] {
 export const hasVaultFiles = (layout: Layout): boolean =>
   existsSync(layout.ownerFile) || existsSync(join(layout.vault, 'remote.json'))
 
-export function requireLocal(layout: Layout): Layout {
-  if (existsSync(join(layout.vault, 'remote.json')))
-    throw new TypeVaultError('unavailable', 'remote vaults are not supported yet')
+const Descriptor = z.strictObject({ url: z.string(), vault: z.string().regex(/^[0-9a-f]{16}$/) })
+export type Remote = z.infer<typeof Descriptor>
+
+export function gitUrl(url: string, env: Env): string {
+  const testFile = env['NODE_ENV'] === 'test' && env['TYPEVAULT_TEST_FILE_REMOTE'] === '1'
+  if (!/^git\+(ssh|https):\/\//.test(url) && !(testFile && url.startsWith('git+file://')))
+    throw new TypeVaultError('invalid', 'remote URL must start with git+ssh:// or git+https://')
+  const raw = url.slice(4)
+  const parsed = URL.parse(raw)
+  if (
+    !parsed ||
+    /[\s\\]/.test(raw) ||
+    Array.from(raw).some((char) => char.charCodeAt(0) < 32) ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    (parsed.protocol !== 'file:' && (!parsed.hostname || parsed.hostname.startsWith('-'))) ||
+    (parsed.protocol === 'https:' && parsed.username)
+  )
+    throw new TypeVaultError('invalid', 'invalid remote URL; configure credentials on the host')
+  return raw
+}
+
+export function mirrorLayout(layout: Layout, url: string, env: Env): Layout {
+  gitUrl(url, env)
+  const dir = join(configDir(env), 'remotes', sha256Hex(utf8(url)))
+  return Object.assign(vaultLayout(layout.scope, dir, env, layout.name, layout.container), {
+    lockFile: dir + '.snapshot.lock',
+  })
+}
+
+export function checkRemotePin(owner: Owner, pin: string): void {
+  if (![owner.signPublic, ...owner.handovers.map((link) => link.from)].some((key) => vaultIdOf(key) === pin))
+    throw new TypeVaultError('tampered', 'remote owner does not match the pinned vault id')
+}
+
+export function resolveRemote(layout: Layout, env: Env): Layout {
+  if (layout.remote) return layout
+  assertNoSymlinks(layout.vault, 'remote.json')
+  const path = join(layout.vault, 'remote.json')
+  if (!existsSync(path)) return layout
+  if (readdirSync(layout.vault).length !== 1)
+    throw new TypeVaultError('tampered', 'a remote vault directory may contain only remote.json')
+  const remote = readJsonFile(path, Descriptor)
+  return Object.assign(mirrorLayout(layout, remote.url, env), { remote })
+}
+
+export const NO_LOCAL_MIRROR =
+  'this remote vault has no local copy here: use a live grant, or have a human run typevault unlock once'
+
+export function requireLocal(layout: Layout, env: Env = process.env): Layout {
+  layout = resolveRemote(layout, env)
+  if (layout.remote) {
+    if (!existsSync(layout.ownerFile)) throw new TypeVaultError('unavailable', NO_LOCAL_MIRROR)
+    checkRemotePin(readOwnerFile(layout.ownerFile), layout.remote.vault)
+  }
   if (!existsSync(layout.ownerFile))
     throw new TypeVaultError(
       'not_found',

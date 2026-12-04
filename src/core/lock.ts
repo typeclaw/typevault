@@ -5,6 +5,7 @@ import { dirname } from 'node:path'
 
 import { TypeVaultError } from './errors'
 import { ensureDir } from './fsx'
+import { postPublish } from './publication'
 
 const RETRY_MS = 10
 const TIMEOUT_MS = 30_000
@@ -99,6 +100,8 @@ const locks = process.platform === 'win32' ? windowsLocks() : posixLocks()
 
 /** Locks held by the current async call chain, so nested calls re-enter instead of deadlocking. */
 const owned = new AsyncLocalStorage<ReadonlyMap<string, LockMode>>()
+/** The lock queue and the Git subprocesses in a remote write share one deadline. */
+export const operationDeadline = new AsyncLocalStorage<number>()
 /** In-process queue per lock file: flock alone can't separate two concurrent requests in one daemon. */
 const tails = new Map<string, Promise<void>>()
 
@@ -109,11 +112,10 @@ function openForLock(path: string): number {
   return handle
 }
 
-async function acquire(path: string, mode: LockMode): Promise<number> {
+async function acquire(path: string, mode: LockMode, deadline: number): Promise<number> {
   const fd = openForLock(path)
-  const deadline = Date.now() + TIMEOUT_MS
   while (!locks.tryLock(fd, mode)) {
-    if (Date.now() > deadline) {
+    if (performance.now() >= deadline) {
       locks.close(fd)
       throw new TypeVaultError('locked', `timed out waiting for the vault lock at ${path}`)
     }
@@ -157,6 +159,7 @@ export function isLockHeld(path: string): boolean {
  * so a crash never leaves the vault locked.
  */
 export async function withLock<T>(path: string, mode: LockMode, fn: () => Promise<T>): Promise<T> {
+  const deadline = operationDeadline.getStore()
   const mine = owned.getStore()
   const heldMode = mine?.get(path)
   if (heldMode !== undefined) {
@@ -169,17 +172,37 @@ export async function withLock<T>(path: string, mode: LockMode, fn: () => Promis
   const { promise: released, resolve: release } = Promise.withResolvers<void>()
   const tail = previous.then(() => released)
   tails.set(path, tail)
-  await previous
+  // A queued publish may time out, but must never enter after its caller has received the timeout.
+  let timer: Timer | undefined
   try {
-    const fd = await acquire(path, mode)
+    if (deadline === undefined) await previous
+    else
+      await Promise.race([
+        previous,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new TypeVaultError('locked', 'remote publish timed out waiting for the vault lock')),
+            Math.max(0, deadline - performance.now()),
+          )
+        }),
+      ])
+    const fd = await acquire(path, mode, deadline ?? performance.now() + TIMEOUT_MS)
     try {
       return await owned.run(new Map([...(mine ?? []), [path, mode]]), fn)
     } finally {
-      locks.unlock(fd)
-      locks.close(fd)
+      await postPublish('lock release', () => {
+        try {
+          locks.unlock(fd)
+        } finally {
+          locks.close(fd)
+        }
+      })
     }
   } finally {
     release()
-    if (tails.get(path) === tail) tails.delete(path)
+    clearTimeout(timer)
+    void tail.then(() => {
+      if (tails.get(path) === tail) tails.delete(path)
+    })
   }
 }

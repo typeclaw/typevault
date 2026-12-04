@@ -20,6 +20,7 @@ import { assertNoSymlinks, ensureDir } from '../core/fsx'
 import { parseJsonText } from '../core/json-file'
 import type { Layout } from '../core/layout'
 import { withLock } from '../core/lock'
+import type { Txn } from '../core/txn'
 
 export type AuditMode = 'live' | 'sealed' | 'direct'
 
@@ -132,10 +133,23 @@ export function appendAudit(layout: Layout, event: AuditEvent, anchorsFile = lay
     const unhashed = { ...fields, seq: (last?.seq ?? 0) + 1, at: new Date().toISOString(), prev: last?.hash ?? GENESIS }
     const record = { ...unhashed, hash: hashOf(unhashed) }
     appendLine(layout.auditLog, JSON.stringify(record))
-    if (anchorsFile === undefined) return
+    if (anchorsFile === undefined || layout.remote) return
     const anchored = record.seq % ANCHOR_EVERY === 0 ? undefined : lastAnchoredSeq(layout, anchorsFile)
     const due = record.seq % ANCHOR_EVERY === 0 || (anchored !== undefined && record.seq - anchored >= ANCHOR_EVERY)
     if (due) writeAnchor(layout, anchorsFile, record)
+  })
+}
+
+/** Remote reads must not need the network or dirty the mirror. Include a due checkpoint in the next publish. */
+export function stageRemoteAnchor(layout: Layout, txn: Txn): Promise<void> {
+  return withLock(layout.auditLock, 'shared', async () => {
+    const last = readLast(layout)
+    if (!last) return
+    const file = layout.anchorsFile
+    const seq = lastAnchoredSeq(layout, file)
+    if (seq === undefined || last.seq - seq < ANCHOR_EVERY) return
+    const line = JSON.stringify({ seq: last.seq, hash: last.hash, at: last.at })
+    txn.put(relative(layout.vault, file), (existsSync(file) ? readFileSync(file, 'utf8') : '') + line + '\n')
   })
 }
 

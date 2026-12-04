@@ -9,6 +9,8 @@ import { atomicWrite, ensureDir } from '../core/fsx'
 import { claimDaemon, type DaemonClaim, refuseForeignDaemon } from '../core/holder'
 import { type Layout, vaultLayout } from '../core/layout'
 import { holdLock, isLockHeld } from '../core/lock'
+import { PUBLISH_IDLE_SECONDS } from '../core/publication'
+import { beforeWrite, fetchMirror, withPublishBudget } from '../core/remote'
 import { hasWorktreeOwner, loadState } from '../core/state'
 import { readSnapshot, Vault } from '../core/vault'
 import { worktreeVaults } from '../core/worktrees'
@@ -67,7 +69,7 @@ async function openSession(context: DaemonContext, ttlMs: number): Promise<strin
   return record.id
 }
 
-export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon> {
+export async function startDaemon(options: DaemonOptions, startRefresh = periodicFetch): Promise<RunningDaemon> {
   const { layout } = options
   ensureDir(layout.run, 0o700)
   ensureDir(layout.sockets, 0o700)
@@ -81,7 +83,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   let claim: DaemonClaim | undefined
   try {
     claim = claimDaemon(layout, options.env)
-    return await serve(options, claim, release)
+    return await serve(options, claim, release, startRefresh)
   } catch (error) {
     claim?.release()
     release()
@@ -89,7 +91,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
 }
 
-async function serve(options: DaemonOptions, claim: DaemonClaim, releaseLock: () => void): Promise<RunningDaemon> {
+async function serve(
+  options: DaemonOptions,
+  claim: DaemonClaim,
+  releaseLock: () => void,
+  startRefresh: typeof periodicFetch,
+): Promise<RunningDaemon> {
   const { layout } = options
   for (const file of readdirSync(layout.sockets).filter((name) => name.endsWith('.sock'))) {
     rmSync(join(layout.sockets, file))
@@ -119,7 +126,7 @@ async function serve(options: DaemonOptions, claim: DaemonClaim, releaseLock: ()
   let stopping = false
   const [key] = options.keys
   const attach =
-    key === undefined || sessionLock === undefined
+    key === undefined || sessionLock === undefined || layout.remote
       ? undefined
       : async (target: string, exp: number): Promise<void> => {
           if (stopping) throw new TypeVaultError('locked', LOCKED_MESSAGE)
@@ -136,7 +143,7 @@ async function serve(options: DaemonOptions, claim: DaemonClaim, releaseLock: ()
             attaching.delete(started)
           }
         }
-  const grants = new GrantStore(layout.grantsFile, layout.name)
+  const grants = new GrantStore(layout.grantsFile, layout.name, layout.remote !== undefined)
   // A session ends with its daemon, however that daemon ended: one killed before its cleanup left both of these.
   grants.revoke((record) => record.ceiling === SESSION_CEILING)
   rmSync(layout.sessionFile, { force: true })
@@ -176,13 +183,41 @@ async function serve(options: DaemonOptions, claim: DaemonClaim, releaseLock: ()
       return fetch(request)
     }
   const listen = (path: string, fetch: (request: Request) => Promise<Response>) => {
-    const server = Bun.serve({ unix: path, fetch, maxRequestBodySize: 1 << 20 })
+    const server = Bun.serve({
+      unix: path,
+      maxRequestBodySize: 1 << 20,
+      fetch(request, server) {
+        // While the owner queue drains, only its receipts (and the CLI's liveness probe) stay available.
+        if (
+          layout.remote &&
+          stopping &&
+          !(path === layout.agentSocket && ['/v1/admin/wait', '/v1/ping'].includes(new URL(request.url).pathname))
+        )
+          return errorResponse(new TypeVaultError('locked', LOCKED_MESSAGE))
+        if (layout.remote) {
+          server.timeout(request, PUBLISH_IDLE_SECONDS)
+          return withPublishBudget(() => fetch(request))
+        }
+        return fetch(request)
+      },
+    })
     // Windows sockets take the run directory's ACL; chmod there only toggles read-only.
     if (process.platform !== 'win32') chmodSync(path, 0o600)
     return server
   }
-  const serveCeiling = (ceiling: Ceiling) =>
-    listen(layout.adminSocket(ceiling.name), bound(router(adminRoutes(context, ceiling))))
+  const serveCeiling = (ceiling: Ceiling) => {
+    const handle = bound(router(adminRoutes(context, ceiling)))
+    return listen(layout.adminSocket(ceiling.name), async (request) => {
+      if (layout.remote && !['/v1/ping', '/v1/revoke'].includes(new URL(request.url).pathname)) {
+        try {
+          await beforeWrite(layout, options.env)
+        } catch (error) {
+          return errorResponse(error)
+        }
+      }
+      return handle(request)
+    })
+  }
   const servers = [
     listen(layout.agentSocket, bound(router(agentRoutes(context)))),
     ...ceilings.map(serveCeiling),
@@ -203,6 +238,10 @@ async function serve(options: DaemonOptions, claim: DaemonClaim, releaseLock: ()
     const unserved: string[] = []
     for (const ceiling of ceilingsOf(vault)) {
       if (ceilings.some((served) => served.name === ceiling.name)) continue
+      if (stopping && remote) {
+        unserved.push(ceiling.name)
+        continue
+      }
       try {
         servers.push(serveCeiling(ceiling))
       } catch (error) {
@@ -221,8 +260,13 @@ async function serve(options: DaemonOptions, claim: DaemonClaim, releaseLock: ()
       console.error('typevault daemon: adopting sealed writes failed', error),
     )
   }
-  adopt()
-  const adoption = setInterval(adopt, ADOPT_EVERY_MS)
+  if (!layout.remote) adopt()
+  const adoption = layout.remote ? undefined : setInterval(adopt, ADOPT_EVERY_MS)
+  const remote = layout.remote
+  const stopRefresh =
+    remote && options.session
+      ? startRefresh((signal) => fetchMirror(layout, remote.url, options.env, undefined, signal))
+      : undefined
   const watch = setInterval(() => {
     if (!sourceAlive()) requestStop()
   }, SOURCE_CHECK_MS)
@@ -238,13 +282,14 @@ async function serve(options: DaemonOptions, claim: DaemonClaim, releaseLock: ()
         // Closed before the first wait, so nothing is admitted while attachments settle. A change still running would
         // otherwise persist grants or open sockets after cleanup.
         const ownerChanges = context.ownerChanges?.stop()
+        const refresh = stopRefresh?.()
         // An attachment still starting would otherwise leave its worktree unlocked after this stop.
         await Promise.allSettled(attaching)
-        await ownerChanges
+        await Promise.all([ownerChanges, refresh])
+        await Promise.all(servers.map((server) => server.stop(true)))
         // The claim was cleared and someone else's daemon now owns the grants, session and run files. Saving this
         // daemon's stale grant store or removing those files would undo its successor's, so only local resources go.
         if (!claim.owns()) {
-          await Promise.all(servers.map((server) => server.stop(true)))
           await context.requests.stop()
           return
         }
@@ -255,7 +300,6 @@ async function serve(options: DaemonOptions, claim: DaemonClaim, releaseLock: ()
           if (existsSync(layout.sessionFile)) rmSync(layout.sessionFile)
         }
 
-        await Promise.all(servers.map((server) => server.stop(true)))
         await context.requests.stop()
         for (const file of [
           layout.agentSocket,
@@ -272,6 +316,45 @@ async function serve(options: DaemonOptions, claim: DaemonClaim, releaseLock: ()
         releaseLock()
       }
     },
+  }
+}
+
+export function periodicFetch(
+  fetch: (signal: AbortSignal) => Promise<unknown>,
+  schedule = (tick: () => void) => {
+    const timer = setInterval(tick, 5 * 60_000)
+    return () => clearInterval(timer)
+  },
+) {
+  let pending: Promise<void> | undefined
+  const controller = new AbortController()
+  const cancel = schedule(() => {
+    if (controller.signal.aborted) return
+    pending ??= fetch(controller.signal)
+      .then(
+        () => {},
+        (error: unknown) => {
+          if (!controller.signal.aborted) console.error('typevault daemon: remote refresh failed', error)
+        },
+      )
+      .finally(() => {
+        pending = undefined
+      })
+  })
+  return async () => {
+    cancel()
+    controller.abort()
+    // The fetch may still be queued for another process's lock. It checks the signal when admitted.
+    // Don't spend the host lock command's entire five-second deadline waiting for that queue.
+    if (pending) {
+      const drain = Promise.withResolvers<void>()
+      const timer = setTimeout(drain.resolve, 1000)
+      try {
+        await Promise.race([pending, drain.promise])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
   }
 }
 

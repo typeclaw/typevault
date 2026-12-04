@@ -22,6 +22,7 @@ import {
   writeIdentity,
 } from '../../core/identity'
 import { globalVaultDir, vaultIdOf } from '../../core/layout'
+import { Txn } from '../../core/txn'
 import { Vault } from '../../core/vault'
 import { lockVault } from '../../daemon/spawn'
 import { export1Password, identityTitle } from '../../export/1password'
@@ -79,8 +80,12 @@ export const joinCommand = defineCommand({
     if (vault.state.members[identity.name] !== undefined) return print(`"${identity.name}" is already a member`)
     if (identity.kind === 'human') {
       const copy = sealedCopyPath(layout, identity.name)
-      atomicWrite(copy, identity.sealedKey)
-      note(`wrote ${copy} (sealed by your password); commit it`)
+      if (layout.remote)
+        await vault.write(async () => vault.commit(new Txn().put(`members/${identity.name}.key`, identity.sealedKey)))
+      else {
+        atomicWrite(copy, identity.sealedKey)
+        note(`wrote ${copy} (sealed by your password); commit it`)
+      }
     }
     const select = `${layout.scope === 'global' ? ' -g' : ''} --vault ${layout.name}`
     const container = resolve(layout.container)
@@ -248,7 +253,7 @@ export const unlock = defineCommand({
     const ttlMs = duration === undefined ? DEFAULT_SESSION_MS : parseTtl(duration)
     if (ttlMs > MAX_SESSION_MS) throw new TypeVaultError('invalid', 'an unlock lasts at most 30 days')
     const started = (await unlockSession(env, passwords(), ttlMs)) !== undefined
-    const id = vaultIdOf((await openPublic(env)).state.owner.signPublic)
+    const id = vaultIdOf((await Vault.open(layoutFrom(env), [], env)).state.owner.signPublic)
     print(started ? `unlocked vault ${id} for ${duration ?? '8h'}` : `vault ${id} is already unlocked`)
   },
 })

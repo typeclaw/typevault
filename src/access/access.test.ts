@@ -17,7 +17,7 @@ import { parseEntryName, type Field } from '../core/naming'
 import { Vault } from '../core/vault'
 import { envFor, explicitNames, resolveEnvRefs } from './env'
 import { ScopedVault } from './scoped'
-import { issueSealedGrant, readSealedGrant, type SealedBundle, sealedSigningSecret } from './sealed'
+import { issueSealedGrant, readSealedGrant, type SealedBundle, sealedSigner } from './sealed'
 import { SealedAccess } from './sealed-access'
 
 const envIn = (dir: string) => ({ TYPEVAULT_DIR: join(dir, 'vault'), XDG_CONFIG_HOME: dir })
@@ -1097,7 +1097,7 @@ describe('sealed grants', () => {
 
   const certSigner = async (ttlMs: number) => {
     const bundle = await readSealedGrant(await issue(ttlMs))
-    return { ref: { kind: 'cert' as const, cert: bundle.write.cert }, signSecret: sealedSigningSecret(bundle) }
+    return sealedSigner(bundle)
   }
 
   it('rejects a certificate write outside its --only, whatever the holder signs', async () => {

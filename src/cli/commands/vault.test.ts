@@ -1,10 +1,15 @@
-import { expect, it } from 'bun:test'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { expect, it, mock } from 'bun:test'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
-import { localLayout } from '../../core/layout'
+import { localLayout, requireLocal, vaultIdOf } from '../../core/layout'
+import { readOwner } from '../../core/owner-trust'
 import { isDaemonAlive } from '../../daemon/client'
 import { base, cli, owner, PASSWORD, project, succeeds } from './admin.harness'
+
+mock.module('../../core/secure-enclave', () => ({ hasTouchId: () => false }))
 
 it('creates, selects, lists and removes a named vault without changing default', async () => {
   const named = { ...owner, TYPEVAULT_VAULT: 'ops' }
@@ -13,9 +18,7 @@ it('creates, selects, lists and removes a named vault without changing default',
     succeeds(await cli(['vault', 'add', 'ops'], owner))
     expect((await cli(['vault', 'add', 'ops'], owner)).stderr).toContain('already exists')
     expect((await cli(['vault', 'add', '../outside'], owner)).code).toBe(1)
-    expect((await cli(['vault', 'add', 'remote', 'url'], owner)).stderr).toContain(
-      'remote vaults are not supported yet',
-    )
+    expect((await cli(['vault', 'add', 'remote', 'url'], owner)).stderr).toContain('remote URL must start with')
     succeeds(await cli(['--vault', 'ops', 'unlock', '--vault-password-stdin'], owner, PASSWORD + '\n'))
     succeeds(await cli(['tier', 'add', 'private', '--vault', 'ops', '--vault-password-stdin'], owner, PASSWORD + '\n'))
     const issued = succeeds(await cli(['grant', '--vault', 'ops', '--tier', 'private'], owner)).stdout.trim()
@@ -69,20 +72,132 @@ it('shows the device identity when the project has only ops', async () => {
   expect((await cli(['identity', 'restore', 'alice'], owner)).stderr).toContain('unknown vault "default"')
 })
 
-it('lists remote descriptors but never opens one, including a remote default', async () => {
+function upstream() {
   const container = join(project, '.typevault')
-  const remote = join(container, 'vaults', 'other')
-  mkdirSync(remote)
-  writeFileSync(join(remote, 'remote.json'), '{}')
-  expect(succeeds(await cli(['vault', 'ls'], owner)).stdout).toMatch(/other\s+remote\s+locked/)
-  expect((await cli(['ls', '--vault', 'other'], owner)).stderr).toContain('remote vaults are not supported yet')
-  succeeds(await cli(['vault', 'rm', 'default', '--yes'], owner))
-  const def = join(container, 'vaults', 'default')
-  mkdirSync(def)
-  writeFileSync(join(def, 'remote.json'), '{}')
+  const env = { ...owner, HOME: base, NODE_ENV: 'test', TYPEVAULT_TEST_FILE_REMOTE: '1' }
+  const local = localLayout(container, env)
+  const pin = vaultIdOf(readOwner(local).signPublic)
+  const bare = join(base, 'remote.git')
+  const url = 'git+' + pathToFileURL(bare).href
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'core.autocrlf=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args],
+      {
+        cwd: project,
+        env,
+        encoding: 'utf8',
+      },
+    ).trim()
+  git('-C', local.vault, 'init', '--template=', '-b', 'main')
+  git('-C', local.vault, 'add', '.')
+  git('-C', local.vault, 'commit', '-qm', 'initial')
+  git('clone', '--bare', local.vault, bare)
+  return { env, local, pin, bare, url, git }
+}
+
+it('adds and removes a pinned remote default alongside a local vault', async () => {
+  const { env, local, pin, url } = upstream()
+  succeeds(await cli(['vault', 'add', 'other', url], env))
+  expect((await cli(['vault', 'add', 'other', url], env)).stderr).toContain('already exists')
+  expect(succeeds(await cli(['vault', 'ls'], env)).stdout).toContain(url)
+  succeeds(await cli(['vault', 'rm', 'other', '--yes'], env))
+  succeeds(await cli(['vault', 'rm', 'default', '--yes'], env))
+  succeeds(await cli(['vault', 'add', 'default', url], env))
+  expect(JSON.parse(readFileSync(join(local.vault, 'remote.json'), 'utf8'))).toEqual({ url, vault: pin })
   succeeds(await cli(['vault', 'add', 'ops'], owner))
-  expect(succeeds(await cli(['vault', 'ls'], owner)).stdout).toMatch(/default\s+remote\s+locked/)
-  expect(succeeds(await cli(['tier', 'ls', '--vault', 'ops'], owner)).stdout).toContain('default')
+  const mirror = requireLocal(local, env)
+  succeeds(await cli(['vault', 'rm', 'default', '--yes'], env))
+  expect(existsSync(mirror.ownerFile)).toBe(true)
+})
+
+it('shares one unlocked mirror across aliases while checking explicit mounts by name', async () => {
+  const { env, local, url } = upstream()
+  succeeds(await cli(['vault', 'rm', 'default', '--yes'], env))
+  succeeds(await cli(['vault', 'add', 'default', url], env))
+  const mirror = requireLocal(local, env)
+  try {
+    succeeds(await cli(['unlock', '--vault-password-stdin'], env, PASSWORD + '\n'))
+    // A second container uses the same accepted mirror and already-running session.
+    const globalEnv = { ...env, TYPEVAULT_DIR: join(base, 'global') }
+    succeeds(await cli(['-g', 'vault', 'add', 'default', url], globalEnv))
+    succeeds(await cli(['-g', 'vault', 'add', 'team', url], globalEnv))
+    const alias = succeeds(await cli(['-g', '--vault', 'team', 'grant', '--tier', 'default'], globalEnv)).stdout.trim()
+    expect(alias).toEndWith('.team')
+    expect(succeeds(await cli(['-g', 'vault', 'ls'], globalEnv)).stdout).toMatch(/default\s+remote\s+unlocked/)
+    // The selected alias must not report another name's mounted session; the default row uses its own mirror.
+    const mounted = { ...globalEnv, TYPEVAULT_RUN_DIR: mirror.sockets, TYPEVAULT_STATE_DIR: mirror.root }
+    const rows = succeeds(await cli(['--vault', 'team', 'vault', 'ls'], mounted)).stdout
+    expect(rows).toMatch(/team\s+remote\s+locked/)
+    expect(rows).toMatch(/default\s+remote\s+unlocked/)
+    expect((await cli(['--vault', 'team', 'daemon', 'status'], mounted)).stderr).toContain(
+      'mounted socket serves a different vault',
+    )
+    succeeds(await cli(['set', 'sample', '--stdin'], env, 'sample-value'))
+    expect(succeeds(await cli(['-g', 'ls'], globalEnv)).stdout).toContain('sample')
+    expect(succeeds(await cli(['-g', 'ls'], { ...globalEnv, TYPEVAULT_GRANT: alias })).stdout).toContain('sample')
+  } finally {
+    await cli(['lock'], env)
+  }
+})
+
+it('publishes through a remote session and enforces grant restrictions offline', async () => {
+  const { env, local, bare, url, git } = upstream()
+  succeeds(await cli(['vault', 'rm', 'default', '--yes'], env))
+  succeeds(await cli(['vault', 'add', 'default', url], env))
+  const mirror = requireLocal(local, env)
+  try {
+    succeeds(await cli(['unlock', '--vault-password-stdin'], env, PASSWORD + '\n'))
+    const token = succeeds(await cli(['grant', '--tier', 'default'], env)).stdout.trim()
+    const agent = { ...env, TYPEVAULT_GRANT: token }
+    succeeds(await cli(['set', 'sample', '--stdin'], agent, 'sample-value'))
+    const tip = git('--git-dir', bare, 'rev-parse', 'HEAD')
+    expect(git('-C', mirror.vault, 'rev-parse', 'HEAD')).toBe(tip)
+    const grant = succeeds(await cli(['grant', '--sealed', '--tier', 'default'], env)).stdout.trim()
+    const sealed = { ...env, TYPEVAULT_GRANT: grant }
+    renameSync(bare, bare + '.offline')
+    expect(succeeds(await cli(['ls'], sealed)).stdout).toContain('sample')
+    expect((await cli(['rm', 'sample'], sealed)).stderr).toContain('writes to a remote vault need a live grant')
+    expect((await cli(['ls'], { ...sealed, XDG_CONFIG_HOME: join(base, 'other-host') })).stderr).toContain(
+      'this remote vault has no local copy here',
+    )
+    expect((await cli(['grant', '--tier', 'default'], env)).code).toBe(1)
+    expect(succeeds(await cli(['ls'], agent)).stdout).toContain('sample')
+    expect((await cli(['set', 'another', '--stdin'], agent, 'offline')).code).toBe(1)
+    expect(succeeds(await cli(['ls'], agent)).stdout).not.toContain('another')
+    succeeds(await cli(['grant', 'revoke', token.split('.')[1]!], env))
+    expect((await cli(['ls'], agent)).stderr).toContain('revoked')
+  } finally {
+    await cli(['lock'], env)
+  }
+})
+
+it('unlocks after a password change even when Git refuses the sealed copy update', async () => {
+  succeeds(await cli(['unlock', '--vault-password-stdin'], owner, PASSWORD + '\n'))
+  succeeds(await cli(['set', 'sample', '--stdin'], owner, 'cached-value'))
+  succeeds(await cli(['lock'], owner))
+  const { env, git, bare, url } = upstream()
+  const remote = { ...env, TYPEVAULT_VAULT: 'team' }
+  succeeds(await cli(['vault', 'add', 'team', url], env))
+  const before = git('--git-dir', bare, 'rev-parse', 'HEAD')
+  succeeds(await cli(['passwd', '--vault-password-stdin'], remote, `${PASSWORD}\nchanged password\n`))
+  git('--git-dir', bare, 'config', 'receive.denyCurrentBranch', 'refuse')
+  git('--git-dir', bare, 'config', 'core.bare', 'false')
+  try {
+    const unlocked = succeeds(await cli(['unlock', '--vault-password-stdin'], remote, 'changed password\n'))
+    expect(unlocked.stderr).toMatch(
+      /could not update your sealed copy on the remote: .*; run typevault unlock again with push access to publish it/,
+    )
+    expect(git('--git-dir', bare, 'rev-parse', 'HEAD')).toBe(before)
+    renameSync(bare, bare + '.offline')
+    expect(succeeds(await cli(['ls'], remote)).stdout).toContain('sample')
+    renameSync(bare + '.offline', bare)
+    git('--git-dir', bare, 'config', 'core.bare', 'true')
+    succeeds(await cli(['unlock'], remote))
+    expect(git('--git-dir', bare, 'rev-parse', 'HEAD')).not.toBe(before)
+  } finally {
+    await cli(['lock'], remote)
+  }
 })
 
 it('does not lock default through state and sockets reused for ops', async () => {

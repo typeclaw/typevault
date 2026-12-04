@@ -46,6 +46,7 @@ export const RequestBody = z.object({ name, preset, tier: z.string().optional(),
 export const WaitBody = z.object({ id: z.string() })
 export const AttachBody = z.object({ vault: z.string() })
 export const GrantBody = z.object({
+  vault: z.string().optional(),
   tiers: tiers.min(1),
   only,
   ttl: z.string().default('1h'),

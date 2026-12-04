@@ -33,6 +33,8 @@ export const init = defineCommand({
 
 export async function initialize(layout: Layout, env: Env, args: Parameters<typeof ensureIdentity>[1]): Promise<void> {
   requireUnusedState(layout, env)
+  if (existsSync(join(layout.vault, 'remote.json')))
+    throw new TypeVaultError('conflict', 'a remote vault already exists here')
   await verifyMount(layout, env)
   const founder = founderOf(await ensureIdentity(env, args))
   await stopStaleDaemon(layout)
@@ -214,6 +216,11 @@ export const doctor = defineCommand({
     new GrantStore(layoutFrom(process.env).grantsFile)
     const vault = await openDirect(process.env)
     if (args.fix === true) {
+      if (vault.layout.remote)
+        throw new TypeVaultError(
+          'unavailable',
+          'repair the source vault before publishing it; doctor --fix cannot edit a managed mirror',
+        )
       const adoption = await adoptCertWrites(vault, { expired: csv(args['adopt-expired'] ?? '').map(parseExpiredPin) })
       for (const name of adoption.adopted) print(`adopted sealed write: ${name}`)
       for (const write of adoption.expired)

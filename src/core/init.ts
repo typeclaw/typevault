@@ -46,7 +46,7 @@ export async function initLayout(layout: Layout, founder: Founder): Promise<Crea
   if (existsSync(join(layout.container, 'operator.json')))
     throw new TypeVaultError('conflict', 'an old-format vault exists here; move it aside before init')
   if (existsSync(join(layout.vault, 'remote.json')))
-    throw new TypeVaultError('unavailable', 'remote vaults are not supported yet')
+    throw new TypeVaultError('conflict', 'a remote vault already exists here')
   return { layout, owner: await writeVault(layout, founder) }
 }
 

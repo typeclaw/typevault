@@ -9,6 +9,13 @@ export const vaultSuffix = (name: string): string => (name === 'default' ? '' : 
 export const isSealedGrant = (raw: string | undefined): boolean =>
   raw?.startsWith('tvg1:') === true || raw?.startsWith('@') === true
 
+/** A remote's local name is routing metadata, not part of the grant secret or sealed bundle. */
+export const grantAt = (token: string, name: string): string =>
+  token
+    .split('.')
+    .slice(0, token.startsWith('tvl1.') ? 3 : 2)
+    .join('.') + vaultSuffix(validateVaultName(name))
+
 export function grantText(raw: string): string {
   if (!raw.startsWith('@')) return raw
   try {

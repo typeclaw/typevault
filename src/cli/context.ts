@@ -27,10 +27,13 @@ import {
   localLayout,
   requireLocal,
   vaultNames,
+  resolveRemote,
   LOCAL_VAULT_DIR,
 } from '../core/layout'
+import { beforeWrite } from '../core/remote'
 import { loadState, readOwner } from '../core/state'
 import { touchIdAvailable } from '../core/touch-id'
+import { Txn } from '../core/txn'
 import { readSnapshot, Vault } from '../core/vault'
 import { callDaemon, isDaemonAlive, verifyMount } from '../daemon/client'
 import { LiveAccess } from '../daemon/live-access'
@@ -84,7 +87,7 @@ export function layoutFrom(env: Env, cwd: string = process.cwd()): Layout {
       'no vault here (run `typevault init` to create one, or pass -g for the global vault)',
     )
   }
-  return requireLocal(layout)
+  return requireLocal(layout, env)
 }
 
 /**
@@ -93,6 +96,7 @@ export function layoutFrom(env: Env, cwd: string = process.cwd()): Layout {
  */
 export async function openDirect(env: Env, purpose = UNLOCK): Promise<Vault> {
   const layout = layoutFrom(env)
+  await beforeWrite(layout, env)
   const machine = machineKeys(env)
   const identity = readIdentity(env)
   if (machine.length === 0 && identity === undefined) {
@@ -148,11 +152,19 @@ export async function unlockSession(
   ttlMs: number,
   purpose = UNLOCK,
 ): Promise<SecretKey | undefined> {
-  const layout = layoutFrom(env)
+  const selected = findLayout(env)
+  const layout = selected ? resolveRemote(selected, env) : layoutFrom(env)
+  if (!layout.remote) requireLocal(layout, env)
   const daemon = await checkDaemonUpgrade(layout, env)
-  if (daemon.kind === 'current' && existsSync(layout.sessionFile)) return undefined
   if (daemon.kind === 'upgraded') note(`${daemon.reason}; live grants were revoked`)
+  await beforeWrite(layout, env)
+  requireLocal(layout, env)
   const identity = readIdentity(env)
+  if (daemon.kind === 'current' && existsSync(layout.sessionFile)) {
+    if (layout.remote && identity?.kind === 'human')
+      await refreshSealedCopy(await Vault.open(layout, [], env), identity)
+    return undefined
+  }
   const key = await unlockHuman(env, identity, passwords, purpose)
   const vault = await Vault.open(layout, [key], env)
   if (vault.member === undefined) {
@@ -161,7 +173,7 @@ export async function unlockSession(
       `${identity?.name ?? 'you'} is not a member of this vault (share \`typevault identity show\` with an owner)`,
     )
   }
-  if (identity?.kind === 'human') refreshSealedCopy(vault, identity)
+  if (identity?.kind === 'human') await refreshSealedCopy(vault, identity)
   // A daemon without a session (a machine member's, or one left from before the vault was re-created) holds no key
   // of this person's, so it can't serve them: the session replaces it.
   if (await isDaemonAlive(layout.agentSocket)) {
@@ -187,16 +199,36 @@ async function shareWorktreeSession(layout: Layout, unlocked: Layout): Promise<b
 }
 
 /** After `passwd`, the copy committed in this vault still opens with the old password until it is replaced. */
-function refreshSealedCopy(vault: Vault, identity: Identity & { readonly kind: 'human' }): void {
+async function refreshSealedCopy(vault: Vault, identity: Identity & { readonly kind: 'human' }): Promise<void> {
   const copy = sealedCopyPath(vault.layout, identity.name)
   if (existsSync(copy) && readFileSync(copy, 'utf8') !== identity.sealedKey) {
+    if (vault.layout.remote) {
+      try {
+        await vault.write(async () => {
+          vault.refresh()
+          if (vault.state.members[identity.name]?.signPublic === identity.signPublic && existsSync(copy))
+            await vault.commit(new Txn().put(`members/${identity.name}.key`, identity.sealedKey))
+        })
+      } catch (error) {
+        if (!(error instanceof TypeVaultError) || !['conflict', 'unavailable', 'locked'].includes(error.code))
+          throw error
+        note(
+          `could not update your sealed copy on the remote: ${error.message}; run typevault unlock again with push access to publish it`,
+        )
+      }
+      return
+    }
     atomicWrite(copy, identity.sealedKey)
     note(`updated ${copy} to your current password; commit it`)
   }
 }
 
 /** The vault's public, owner-signed state, readable without any key. */
-export const openPublic = (env: Env): Promise<Vault> => Vault.open(layoutFrom(env), [], env)
+export const openPublic = async (env: Env): Promise<Vault> => {
+  const layout = layoutFrom(env)
+  await beforeWrite(layout, env)
+  return Vault.open(layout, [], env)
+}
 
 /**
  * An owner change. A machine member makes it with its own key, and a process under a grant never borrows the person's
@@ -267,9 +299,9 @@ export async function resolveAccess(env: Env): Promise<ResolvedAccess> {
   }
   if (grant.startsWith('tvg1:') || grant.startsWith('@')) {
     const token = grantText(grant)
-    const layout = findLayout({ ...env, TYPEVAULT_GRANT: token })
+    let layout = findLayout({ ...env, TYPEVAULT_GRANT: token })
     if (layout && hasVaultFiles(layout)) {
-      requireLocal(layout)
+      layout = requireLocal(layout, env)
       await verifyMount(layout, env)
     }
     return { kind: 'sealed', access: new SealedAccess(await readSealedGrant(token), layout, env) }
@@ -343,16 +375,17 @@ export const accessOf = async (env: Env): Promise<Access> => (await resolveAcces
 export async function connectionLayout(env: Env, purpose: 'access' | 'status' = 'access'): Promise<Layout> {
   const mountedStatus = purpose === 'status' && (env['TYPEVAULT_RUN_DIR'] || env['TYPEVAULT_STATE_DIR'])
   // An explicit endpoint stays selected even when shutdown removes the socket used for project discovery.
-  const layout = findLayout(env) ?? (mountedStatus ? localLayout(LOCAL_VAULT_DIR, env) : undefined)
-  if (layout) {
+  const selected = findLayout(env) ?? (mountedStatus ? localLayout(LOCAL_VAULT_DIR, env) : undefined)
+  if (selected) {
+    const layout = resolveRemote(selected, env)
     const serving = await verifyMount(layout, env)
     if (
       !hasVaultFiles(layout) &&
       (serving || mountedStatus) &&
-      (purpose !== 'status' || vaultNames(layout.container).length === 0)
+      (purpose !== 'status' || layout.remote || vaultNames(layout.container).length === 0)
     )
       return layout
-    return requireLocal(layout)
+    return requireLocal(layout, env)
   }
   return layoutFrom(env)
 }
@@ -363,5 +396,7 @@ export async function adminCall<T>(env: Env, path: string, body: unknown, schema
   const layout = await connectionLayout(env)
   await checkOwnerPin(layout, env)
   await ensureDaemon(layout, env)
-  return callDaemon(layout.adminSocket(env['TYPEVAULT_CEILING'] ?? 'default'), path, body, schema)
+  const request =
+    layout.remote && path === '/v1/grant' && typeof body === 'object' ? { ...body, vault: layout.name } : body
+  return callDaemon(layout.adminSocket(env['TYPEVAULT_CEILING'] ?? 'default'), path, request, schema)
 }

@@ -4,8 +4,10 @@ import { appendAudit } from '../audit/log'
 import { randomToken } from '../core/crypto'
 import { unseal } from '../core/crypto'
 import { TypeVaultError } from '../core/errors'
+import { operationDeadline } from '../core/lock'
 import { type EntryName, type Field, fieldValue, type Preset, presetShape } from '../core/naming'
 import { decodePayload } from '../core/payload'
+import { postPublish } from '../core/publication'
 import type { Vault } from '../core/vault'
 import { parseTotpSeed } from '../otp/totp'
 import { type PromptServer, startPromptServer } from '../prompt'
@@ -162,19 +164,26 @@ export class PromptRequests {
           await handle.accept()
           return { ready: input.name, ...(input.preset === undefined ? {} : { preset: input.preset }) }
         }
-        await session.access.set({ name: input.name, fields: payload.fields, tier })
-        await appendAudit(
-          this.#vault.layout,
-          {
-            action: 'request.stored',
-            mode: 'live',
-            grant: grant.id,
-            label: grant.label,
-            entries: [input.name],
-          },
-          this.#vault.anchorsFile,
-        )
-        await handle.accept()
+        const store = async () => {
+          await session.access.set({ name: input.name, fields: payload.fields, tier })
+          await postPublish('request audit append', () =>
+            appendAudit(
+              this.#vault.layout,
+              {
+                action: 'request.stored',
+                mode: 'live',
+                grant: grant.id,
+                label: grant.label,
+                entries: [input.name],
+              },
+              this.#vault.anchorsFile,
+            ),
+          )
+          await postPublish('request acknowledgement', () => handle.accept())
+        }
+        // Human input may arrive long after the opening RPC ended. The write starts its own budget now.
+        if (this.#vault.layout.remote) await operationDeadline.exit(() => this.#vault.write(store))
+        else await store()
         return { stored: input.name }
       } catch (error) {
         const rejected =
