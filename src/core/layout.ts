@@ -1,14 +1,18 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import { sha256Hex } from './crypto'
 import { utf8 } from './encoding'
+import { TypeVaultError } from './errors'
+import { assertNoSymlinks } from './fsx'
 import { auditChainOf, readOwnerFile } from './owner-trust'
 
 export type Layout = {
-  /** `global`: one vault per user, `~/.typevault/`. `local`: a `.typevault/` committed in a project. */
+  readonly name: string
+  /** Directory containing vaults/. */
+  readonly container: string
   readonly scope: 'global' | 'local'
   /** Private state (trust pin, audit, run): `TYPEVAULT_STATE_DIR`, else this checkout's. Never committed. */
   readonly root: string
@@ -82,10 +86,52 @@ function home(env: Env): string {
 }
 
 /** The global vault: laid out like a project vault, its private state kept the same way. */
-export const globalLayout = (env: Env = process.env): Layout => vaultLayout('global', globalVaultDir(env), env)
+export const globalLayout = (env: Env = process.env): Layout => namedLayout('global', globalVaultDir(env), env)
 
 /** A project vault at `dir`. */
-export const localLayout = (dir: string, env: Env = process.env): Layout => vaultLayout('local', dir, env)
+export const localLayout = (dir: string, env: Env = process.env): Layout => namedLayout('local', dir, env)
+
+export function validateVaultName(name: string): string {
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name)) {
+    throw new TypeVaultError(
+      'invalid',
+      'vault names must be safe lowercase names (letters, digits, underscores or hyphens)',
+    )
+  }
+  return name
+}
+
+function namedLayout(scope: Layout['scope'], container: string, env: Env): Layout {
+  const name = validateVaultName(env['TYPEVAULT_VAULT'] ?? 'default')
+  assertNoSymlinks(dirname(container), join(basename(container), 'vaults', name))
+  return vaultLayout(scope, join(container, 'vaults', name), env, name, container)
+}
+
+export function vaultNames(container: string): string[] {
+  const dir = join(container, 'vaults')
+  assertNoSymlinks(dirname(container), join(basename(container), 'vaults'))
+  return existsSync(dir)
+    ? readdirSync(dir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort()
+    : []
+}
+
+/** Both local vaults and remote descriptors count; an empty mount point holds neither. */
+export const hasVaultFiles = (layout: Layout): boolean =>
+  existsSync(layout.ownerFile) || existsSync(join(layout.vault, 'remote.json'))
+
+export function requireLocal(layout: Layout): Layout {
+  if (existsSync(join(layout.vault, 'remote.json')))
+    throw new TypeVaultError('unavailable', 'remote vaults are not supported yet')
+  if (!existsSync(layout.ownerFile))
+    throw new TypeVaultError(
+      'not_found',
+      `unknown vault "${layout.name}"; existing vaults: ${vaultNames(layout.container).join(', ') || '(none)'}`,
+    )
+  return layout
+}
 
 const setting = (env: Env, name: string): string | undefined => {
   const value = env[name]
@@ -147,7 +193,13 @@ function readDarwinPlatformUuid(): string | undefined {
  * old pin and two clones never share a daemon or a transaction journal. `TYPEVAULT_STATE_DIR` names that state
  * directly instead: every opener given it acts as one checkout, whatever path or home it reaches the vault through.
  */
-function vaultLayout(scope: Layout['scope'], dir: string, env: Env): Layout {
+export function vaultLayout(
+  scope: Layout['scope'],
+  dir: string,
+  env: Env,
+  name: string,
+  container = dirname(dirname(dir)),
+): Layout {
   const stateDir = setting(env, 'TYPEVAULT_STATE_DIR')
   const root = stateDir ?? join(configDir(env), 'checkouts', shortHash(resolve(dir)))
   // Without a state directory, a chain is named by where its log lives. With one, it is the vault's single chain,
@@ -157,7 +209,7 @@ function vaultLayout(scope: Layout['scope'], dir: string, env: Env): Layout {
     stateDir === undefined
       ? () => shortHash(`${hostId(env)}\0${root}`)
       : (auditChain = auditChainOf(readOwnerFile(join(dir, 'owner.json')))) => `state-${vaultIdOf(auditChain)}`
-  return build(scope, root, dir, setting(env, 'TYPEVAULT_RUN_DIR'), chain, stateDir !== undefined)
+  return build({ scope, name, container }, root, dir, setting(env, 'TYPEVAULT_RUN_DIR'), chain, stateDir !== undefined)
 }
 
 // A home directory reached through a symlink (macOS's /tmp, say) is still the same directory.
@@ -176,13 +228,20 @@ export function findLocalVault(from: string, env: Env = process.env): string | u
   const global = canonical(globalVaultDir(env))
   for (let dir = from; ; dir = dirname(dir)) {
     const candidate = join(dir, LOCAL_VAULT_DIR)
-    if (existsSync(join(candidate, 'owner.json')) && canonical(candidate) !== global) return candidate
+    if (
+      existsSync(candidate) &&
+      canonical(candidate) !== global &&
+      (existsSync(join(candidate, 'vaults')) ||
+        existsSync(join(candidate, 'owner.json')) ||
+        existsSync(localLayout(candidate, env).agentSocket))
+    )
+      return candidate
     if (dirname(dir) === dir) return undefined
   }
 }
 
 function build(
-  scope: Layout['scope'],
+  location: Pick<Layout, 'scope' | 'container' | 'name'>,
   root: string,
   vault: string,
   runDir: string | undefined,
@@ -193,7 +252,7 @@ function build(
   const run = join(root, 'run')
   const sockets = runDir ?? run
   return {
-    scope,
+    ...location,
     root,
     vault,
     entries: join(vault, 'entries'),

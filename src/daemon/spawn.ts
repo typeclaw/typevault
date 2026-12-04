@@ -11,13 +11,13 @@ import { encodeSecretKey, type SecretKey } from '../core/crypto'
 import { TypeVaultError } from '../core/errors'
 import { ensureDir } from '../core/fsx'
 import { claimDaemon, type DaemonClaim, refuseForeignDaemon } from '../core/holder'
-import { configDir, type Layout, localLayout } from '../core/layout'
+import { configDir, type Layout, vaultLayout } from '../core/layout'
 import { holdLock, isLockHeld } from '../core/lock'
 import { readOwner } from '../core/owner-trust'
 import { hasWorktreeOwner } from '../core/state'
 import { PACKAGE_VERSION } from '../core/version'
 import { worktreeVaults } from '../core/worktrees'
-import { callDaemon, isDaemonAlive, servingPid, servingVersion } from './client'
+import { callDaemon, isDaemonAlive, servingPid, servingVersion, verifyMount } from './client'
 
 type Env = Readonly<Record<string, string | undefined>>
 
@@ -93,19 +93,19 @@ export async function checkDaemonUpgrade(layout: Layout, env: Env, selected = la
   return { kind: 'upgraded', reason: `${upgrade}: the vault was locked`, hadSession }
 }
 
-const hasSession = async (layout: Layout): Promise<boolean> =>
-  existsSync(layout.sessionFile) && (await isDaemonAlive(layout.agentSocket))
+export const hasSession = async (layout: Layout, alive = isDaemonAlive): Promise<boolean> =>
+  existsSync(layout.sessionFile) && (await alive(layout.agentSocket))
 
 /** State and socket overrides select this checkout only; siblings resolve their own runtime paths. */
-const siblingLayout = (vault: string, env: Env): Layout =>
-  localLayout(vault, { ...env, TYPEVAULT_RUN_DIR: undefined, TYPEVAULT_STATE_DIR: undefined })
+const siblingLayout = (vault: string, env: Env, name: string): Layout =>
+  vaultLayout('local', vault, { ...env, TYPEVAULT_RUN_DIR: undefined, TYPEVAULT_STATE_DIR: undefined }, name)
 
 /** This vault in the repository's other worktrees, where a session is unlocked: one unlock serves them all. */
 export async function worktreeSessions(layout: Layout, env: Env, signPublic?: string): Promise<readonly Layout[]> {
   if (layout.scope !== 'local') return []
   const sessions: Layout[] = []
   for (const vault of await worktreeVaults(layout.vault)) {
-    const worktree = siblingLayout(vault, env)
+    const worktree = siblingLayout(vault, env, layout.name)
     if (signPublic !== undefined) {
       try {
         if (!hasWorktreeOwner(worktree, signPublic)) continue
@@ -125,6 +125,7 @@ export async function lockVault(
   env: Env,
   { otherVaults = true, selected = layout }: { readonly otherVaults?: boolean; readonly selected?: Layout } = {},
 ): Promise<boolean> {
+  await verifyMount(layout, env)
   // An owner that can't be read doesn't prove another vault, so lock still reaches it.
   // Every key the signature-verified handover chain passed through, ending at the current one.
   const ownerKeys = (target: Layout): ReadonlySet<string> | undefined => {
@@ -142,7 +143,7 @@ export async function lockVault(
   const selectedVault = selected === layout ? undefined : realpathSync(selected.vault)
   // A grant issued in a worktree outlives its daemon, so this vault's worktrees all count, running or not.
   const sameVault = vaults
-    .map((vault) => (vault === selectedVault ? selected : siblingLayout(vault, env)))
+    .map((vault) => (vault === selectedVault ? selected : siblingLayout(vault, env, layout.name)))
     .filter((worktree) => {
       const other = ownerKeys(worktree)
       // Any shared key from the verified chains identifies the vault, even after an owner rotation.
@@ -307,7 +308,7 @@ const STOP_TIMEOUT_MS = 5_000
 const isSet = (value: string | undefined): boolean => value !== undefined && value !== ''
 
 const vaultArgs = (layout: Layout): readonly string[] =>
-  layout.scope === 'local' ? ['--vault', resolve(layout.vault)] : []
+  layout.scope === 'local' ? ['--project-dir', resolve(layout.container)] : []
 
 /**
  * Runs `command` detached as this checkout's daemon and waits until the agent socket answers. Exported for tests,
@@ -332,6 +333,8 @@ export async function startBackground(
   const childEnv = {
     ...env,
     [INTERNAL_WORKER]: '1',
+    TYPEVAULT_VAULT: layout.name,
+    TYPEVAULT_GRANT: undefined,
     XDG_CONFIG_HOME: dirname(configDir(env)),
     ...(isSet(env['TYPEVAULT_STATE_DIR']) ? { TYPEVAULT_STATE_DIR: layout.root } : {}),
     ...(isSet(env['TYPEVAULT_RUN_DIR']) ? { TYPEVAULT_RUN_DIR: layout.sockets } : {}),
@@ -341,7 +344,7 @@ export async function startBackground(
     detached: true,
     stdio: [stdin === undefined ? 'ignore' : 'pipe', log, log],
     cwd: layout.run,
-    env: layout.scope === 'local' ? childEnv : { ...childEnv, TYPEVAULT_DIR: resolve(layout.vault) },
+    env: layout.scope === 'local' ? childEnv : { ...childEnv, TYPEVAULT_DIR: resolve(layout.container) },
   })
   closeSync(log)
   if (stdin !== undefined) child.stdin?.end(stdin)

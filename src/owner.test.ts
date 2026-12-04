@@ -99,7 +99,7 @@ describe('a state directory shared by openers', () => {
       founder: await createMachineIdentity({ name: 'x' }),
     })
     for (const file of ['owner.json', 'tiers.json', 'members.json', 'signers.json', 'ceilings.json']) {
-      copyFileSync(join(other, file), join(dir, file))
+      copyFileSync(join(localLayout(other).vault, file), join(localLayout(dir).vault, file))
     }
 
     // when an opener with a home it never used before opens it
@@ -130,7 +130,7 @@ describe('a state directory shared by openers', () => {
     }
 
     // then there is one chain and one anchors file
-    expect(readdirSync(join(dir, 'audit-anchors'))).toHaveLength(1)
+    expect(readdirSync(join(localLayout(dir).vault, 'audit-anchors'))).toHaveLength(1)
     expect(openers.map((opener) => verifyAudit(opener))).toEqual([
       { ok: true, records: 2 },
       { ok: true, records: 2 },
@@ -168,7 +168,7 @@ describe('a state directory shared by openers', () => {
     }
 
     // then each host keeps its own anchors file
-    expect(readdirSync(join(dir, 'audit-anchors'))).toHaveLength(2)
+    expect(readdirSync(join(localLayout(dir).vault, 'audit-anchors'))).toHaveLength(2)
   })
 })
 
@@ -485,10 +485,12 @@ console.log(JSON.stringify({
       await daemon.stop()
     }
 
-    // and once it has stopped, its claim and lock are released and initialization goes ahead
+    // Once stopped, the locks are released; the pin still belongs to the old owner.
     expect(existsSync(layout.daemonHolder)).toBe(false)
     expect(isLockHeld(layout.daemonLock)).toBe(false)
-    await initVault({ dir, stateDir, founder: await createMachineIdentity({ name: 'agent' }) })
+    const founder = await createMachineIdentity({ name: 'agent' })
+    await expect(initVault({ dir, stateDir, founder })).rejects.toMatchObject({ code: 'conflict' })
+    await initVault({ dir, stateDir: join(base, 'fresh-state'), founder })
   })
 
   it('tells a missing vault, a stranger key and a member key apart, and never initializes over a vault', async () => {
@@ -514,3 +516,34 @@ async function untilLine(stream: ReadableStream<Uint8Array>, text: string): Prom
   }
   throw new Error(`stream ended before "${text}": ${seen}`)
 }
+
+it('refuses a shared state directory pinned to a different named vault', async () => {
+  // given two vaults with distinct owners and private state
+  const founder = await provision()
+  await initVault({ dir, stateDir: join(base, 'ops-state'), vault: 'ops', founder })
+  // when ops is opened through the state pinned to default, the pin still wins
+  await expect(openVault({ dir, stateDir, vault: 'ops', key: founder.key })).rejects.toMatchObject({ code: 'tampered' })
+})
+
+it('keeps the pin and revision marks when CLI or SDK init points default at stopped ops state', async () => {
+  const founder = await createMachineIdentity({ name: 'agent' })
+  await initVault({ dir, stateDir, vault: 'ops', founder })
+  const owner = await openVault({ dir, stateDir, vault: 'ops', key: founder.key })
+  await owner.tiers.add('member')
+  const env = { HOME: base, TYPEVAULT_DIR: dir, TYPEVAULT_STATE_DIR: stateDir }
+  const layout = localLayout(dir, env)
+  const state = () => [readFileSync(layout.trustFile), readFileSync(layout.revisionsFile)]
+  const before = state()
+  const proc = Bun.spawn([process.execPath, CLI, 'init', '--machine', '--name', 'agent'], {
+    cwd: agent,
+    env,
+    stdout: 'ignore',
+    stderr: 'pipe',
+  })
+  expect(await proc.exited).toBe(1)
+  expect(await new Response(proc.stderr).text()).toContain('unused state directory')
+  expect(state()).toEqual(before)
+  await expect(initVault({ dir, stateDir, founder })).rejects.toMatchObject({ code: 'conflict' })
+  expect(state()).toEqual(before)
+  expect(existsSync(layout.ownerFile)).toBe(false)
+})

@@ -13,13 +13,25 @@ typevault -g ls                                  # the global vault in ~/.typeva
 
 Without `-g`, a command run outside any project fails instead of falling back to the global vault, so a secret never
 lands in the wrong one. `-g` goes before `--` in `run`; `TYPEVAULT_GLOBAL=1` does the same, and an explicit
-`TYPEVAULT_DIR` always selects the vault at that path as the global one. `~/.typevault` is never taken for a project
+`TYPEVAULT_DIR` always selects that path as the global container. `~/.typevault` is never taken for a project
 vault, even from a directory inside your home.
 
 If the project has `typevault` installed at a different version than the CLI you ran, the CLI refuses before opening
 the vault. Use a trusted installation of the project's version. If you already trust the checkout, you can also run
 its copy with `bunx typevault` or `bun run typevault`; TypeVault never runs it for you. The check does not apply to the
 global vault (`-g`), and `lock`, `daemon stop`, and `daemon status` remain available even when versions differ.
+
+Each container holds `vaults/<name>/`. `init` creates `default`. Vaults share the device's identity, not its permissions: each has its own owner, members, tiers, grants and audit trail.
+
+```sh
+typevault vault add ops
+typevault --vault ops unlock
+typevault --vault ops ls                         # entries in ops only
+typevault vault ls                               # names, kinds and lock states
+typevault vault rm ops --yes                     # locks ops and removes its directory
+```
+
+Use `TYPEVAULT_VAULT=ops` or the SDK option `vault: 'ops'` for the same selection. Put TypeVault's `--vault` **before** `import 1password` or `identity export`: after those commands it still names a 1Password vault. Linked git worktrees share sessions only for the same named vault. Vault names start with a lowercase letter or digit and can also contain hyphens and underscores (64 characters maximum; Windows device names are reserved).
 
 A project vault holds only ciphertext, wrapped keys and signed manifests, so commit `.typevault/` as is. Each checkout
 keeps its own trust pin, audit log and daemon under `~/.config/typevault/checkouts/<id>/`, keyed by the checkout's
@@ -28,13 +40,21 @@ out the same way, so `~/.typevault` can be a git repository of its own, synced b
 
 `audit-anchors/` changes as the audit log grows: every so often TypeVault appends the log's latest hash there. Those
 committed hashes are what catch a local audit log rewritten after the fact. If the churn isn't worth that to you, add
-`.typevault/audit-anchors/` to `.gitignore`, untrack the anchors already committed with
-`git rm -r --cached .typevault/audit-anchors` (your local copies stay), and commit both changes together. Everything
+`.typevault/vaults/default/audit-anchors/` to `.gitignore`, untrack the anchors already committed with
+`git rm -r --cached .typevault/vaults/default/audit-anchors` (your local copies stay), and commit both changes together. Everything
 else keeps working, but the audit log is no longer tamper-evident.
 
-To start over, delete `.typevault/` and run `typevault init` again. `init` stops this checkout's daemon and clears its
+To start over with the default vault, run `typevault vault rm default --yes`. Do not delete the container: it can hold other vaults. If you set `TYPEVAULT_STATE_DIR`, removal leaves its trust pin in place and `init` refuses to overwrite it. Point `TYPEVAULT_STATE_DIR` at a fresh directory, or remove the old state directory only if you mean to discard its pin, revision marks and audit log.
+
+Then run `typevault init`. Without an explicit state directory, `init` stops this checkout's daemon and clears its
 runtime state (grants, session, revision marks), which belonged to the old vault, and pins the new owner key. The pin
 stays keyed by path, so a vault whose `owner.json` is swapped through git is still refused: only `init` re-pins.
+
+### Upgrading an existing checkout
+
+Upgrade every client, including CI, before pulling a migrated repository: older releases cannot read the new layout. The first command in a root-layout checkout moves the committed vault into `vaults/default/`. If an older daemon is still running, the command locks it first, ending its sessions and live grants. TypeVault carries the checkout’s trust pin, revision marks, audit log and anchors forward; it never stages the moves. Review them and commit them together. An interrupted move resumes on the next command. If the checkout is read-only, run `typevault unlock` from a writable checkout to upgrade it.
+
+After you pull an already-migrated tree with the daemon stopped, migration re-keys any existing path-derived private state (the default) and revokes its persisted live grants; with a fixed `TYPEVAULT_STATE_DIR` and no pending migration journal, migration is skipped and unexpired live grants survive as after any restart. Run `typevault lock` to revoke them explicitly.
 
 ### Private state in a directory you choose
 
@@ -45,6 +65,8 @@ its trust pin, rollback protection and audit chain. Its audit anchors are named 
 path, and keep that name across owner rotations, so a
 deleted audit log still fails against them. Give each vault its own state directory, and keep it out of git's reach as you would
 `~/.config`.
+
+Socket-only clients can use an empty vault container with the daemon socket mounted at its derived path. Migration changes that path: the checkout hash now includes `vaults/default`. Remount the socket at the new path or set `TYPEVAULT_RUN_DIR` to keep a fixed mount point.
 
 A deep state directory can push socket paths past the AF_UNIX limit (about 104 bytes on macOS, 108 on Linux):
 `TYPEVAULT_RUN_DIR` (SDK: `runDir`) moves the daemon's sockets to a short directory of their own, one per vault.
@@ -149,7 +171,7 @@ After that, day to day:
   and writes the tiers they were added to and every tier those include; an owner reaches every tier.
 - **When an agent says the vault is locked,** run `typevault unlock` yourself. When it sends a `typevault request`
   link, open it, check the match code against the chat, and enter the value.
-- **After a pull with git conflicts in `.typevault/entries/`,** an owner runs `typevault doctor --fix`: it keeps the
+- **After a pull with git conflicts in `.typevault/vaults/<name>/entries/`,** an owner runs `typevault doctor --fix`: it keeps the
   newer validly signed side of each entry and removes same-tier duplicates. Other problems it only reports. A conflict
   in a signed manifest (`members.json`, `tiers.json`, `owner.json`, ...), such as two owners adding members at once,
   keeps the vault from opening, so doctor can't run: restore one side's consistent `.typevault/` from git first, then

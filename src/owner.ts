@@ -2,16 +2,18 @@ import { existsSync } from 'node:fs'
 
 import { ScopedVault } from './access/scoped'
 import type { Access } from './access/types'
+import { migrateVault } from './cli/migrate-vault'
 import { Admin } from './core/admin'
 import { decodeSecretKey, encodeSecretKey } from './core/crypto'
 import { TypeVaultError } from './core/errors'
 import { claimDaemon } from './core/holder'
 import { createIdentity, decodeMemberPublic, encodeMemberPublic, memberPublicOfIdentity } from './core/identity'
-import { initLocalVault } from './core/init'
-import { localLayout } from './core/layout'
+import { initLocalVault, requireUnusedState } from './core/init'
+import { localLayout, requireLocal } from './core/layout'
 import { holdLock } from './core/lock'
 import type { MemberKind } from './core/state'
 import { Vault } from './core/vault'
+import { verifyMount } from './daemon/client'
 
 export type { Access, EntrySummary, EntryValue, SetInput } from './access/types'
 export { type ErrorCode, TypeVaultError } from './core/errors'
@@ -31,6 +33,7 @@ export type MachineIdentity = {
 export type VaultLocation = {
   /** The vault directory, e.g. `<project>/.typevault`. */
   readonly dir: string
+  readonly vault?: string
   /** The vault's private state (trust pin, audit, run). One machine at a time may use it. */
   readonly stateDir: string
   /** Where the daemon's sockets live, for a `stateDir` too deep for a socket path. */
@@ -85,6 +88,9 @@ export async function initVault(
   if (member.kind !== 'machine') throw new TypeVaultError('invalid', 'the founder must be a machine identity')
   const env = envOf(options)
   const layout = localLayout(options.dir, env)
+  await migrateVault(layout, env)
+  requireUnusedState(layout, env)
+  await verifyMount(layout, env)
   // Initializing resets the state directory's runtime state: no daemon may be using it, here or on another machine.
   const release = holdLock(layout.daemonLock)
   if (release === undefined) {
@@ -109,6 +115,8 @@ export async function initVault(
 export async function openVault(options: VaultLocation & { readonly key: string }): Promise<OwnerVault> {
   const env = envOf(options)
   const layout = localLayout(options.dir, env)
+  await migrateVault(layout, env)
+  if (options.vault !== undefined || existsSync(layout.vault)) requireLocal(layout)
   if (!existsSync(layout.ownerFile)) throw new TypeVaultError('no_vault', `no vault at ${options.dir}`)
   const key = decodeSecretKey(options.key)
   if (key.role.kind !== 'member') throw new TypeVaultError('invalid', 'the key must be a member key')
@@ -152,6 +160,7 @@ function envOf(location: VaultLocation): Readonly<Record<string, string | undefi
   if (location.stateDir === '') throw new TypeVaultError('invalid', 'stateDir is required')
   return {
     TYPEVAULT_STATE_DIR: location.stateDir,
+    ...(location.vault === undefined ? {} : { TYPEVAULT_VAULT: location.vault }),
     ...(location.runDir === undefined ? {} : { TYPEVAULT_RUN_DIR: location.runDir }),
     ...(process.env['TYPEVAULT_HOST_ID'] === undefined ? {} : { TYPEVAULT_HOST_ID: process.env['TYPEVAULT_HOST_ID'] }),
   }

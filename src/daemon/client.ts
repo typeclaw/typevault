@@ -1,6 +1,10 @@
+import { existsSync } from 'node:fs'
+
 import { z } from 'zod'
 
 import { type ErrorCode, TypeVaultError } from '../core/errors'
+import type { Layout } from '../core/layout'
+import { readOwner, trustOwner } from '../core/owner-trust'
 
 const ErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) })
 const CODES: readonly ErrorCode[] = [
@@ -83,6 +87,29 @@ export async function servingPid(socket: string): Promise<number | undefined> {
   } catch (error) {
     if (error instanceof TypeVaultError || error instanceof z.ZodError) return undefined
     if (error instanceof Error && error.name === 'TimeoutError') return undefined
+    throw error
+  }
+}
+
+/** Overrides are endpoints for a single vault, not containers. Verify them before a lifecycle command can stop or reuse a daemon. */
+export async function verifyMount(layout: Layout, env: Readonly<Record<string, string | undefined>>): Promise<boolean> {
+  if (!env['TYPEVAULT_STATE_DIR'] && !env['TYPEVAULT_RUN_DIR'] && existsSync(layout.ownerFile)) return false
+  if (env['TYPEVAULT_STATE_DIR'] && existsSync(layout.trustFile) && existsSync(layout.ownerFile)) {
+    trustOwner(layout, readOwner(layout), env['TYPEVAULT_OWNER'])
+  }
+  const serving = await servingVault(layout.agentSocket)
+  if (serving?.vault !== undefined && serving.vault !== layout.name)
+    throw new TypeVaultError('conflict', 'the mounted socket serves a different vault')
+  return serving !== undefined
+}
+
+/** Older daemons answer ping without a name. Let the upgrade check handle their release. */
+const ServingVault = z.object({ ok: z.literal(true), vault: z.string().optional() })
+export async function servingVault(socket: string): Promise<z.infer<typeof ServingVault> | undefined> {
+  try {
+    return await callDaemon(socket, '/v1/ping', {}, ServingVault, { timeoutMs: 1000 })
+  } catch (error) {
+    if (error instanceof TypeVaultError && error.code === 'unavailable') return undefined
     throw error
   }
 }

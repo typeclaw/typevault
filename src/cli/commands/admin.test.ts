@@ -9,7 +9,7 @@ import { founderOf, initGlobalVault } from '../../core/init'
 import { globalLayout } from '../../core/layout'
 import { parseEntryName } from '../../core/naming'
 import { Vault } from '../../core/vault'
-import { base, cli, envIn, owner, PASSWORD, succeeds } from './admin.harness'
+import { base, CLI, cli, envIn, owner, PASSWORD, succeeds } from './admin.harness'
 
 it('keeps a human-owned vault locked until its owner unlocks it, and locks it again', async () => {
   // given a fresh vault: commands from a non-terminal (an agent) can't ask for the password
@@ -209,3 +209,33 @@ it('accumulates repeated --only flags and warns for unmatched patterns', async (
   expect(result.stdout).toBe('2\n')
   expect(result.stderr).toContain('typevault://missing')
 })
+
+it.each(['ops', 'default'])(
+  'hands the selected global vault %s to the owner who runs the printed join command',
+  async (name) => {
+    const env = { ...envIn(base), TYPEVAULT_DIR: join(base, "team's $vault"), TYPEVAULT_VAULT: name }
+    const founder = await createIdentity('founder', 'machine')
+    writeIdentity(env, founder.identity)
+    const { layout, owner: key } = await initGlobalVault(founderOf(founder.identity), env)
+    await new Admin(await Vault.open(layout, [key], env)).addTier('team')
+    const { TYPEVAULT_VAULT: _, ...ownerEnv } = env
+    const other = name === 'ops' ? 'default' : 'ops'
+    await initGlobalVault(founderOf(founder.identity), { ...ownerEnv, TYPEVAULT_VAULT: other })
+    const memberEnv = { ...ownerEnv, XDG_CONFIG_HOME: join(base, 'new-member') }
+    const command = succeeds(await cli(['--vault', name, 'join', '--machine', '--name', 'ci'], memberEnv)).stdout.trim()
+    expect(command).toContain(` typevault -g --vault ${name} member add ci `)
+    const handoff = command.replace(' typevault ', ' "$TV_BUN" "$TV_CLI" ').replace('<tiers>', 'team')
+    await Bun.$`${process.execPath} exec ${handoff}`
+      .cwd(base)
+      .env({
+        HOME: base,
+        XDG_CONFIG_HOME: ownerEnv.XDG_CONFIG_HOME,
+        TYPEVAULT_VAULT: other,
+        TV_BUN: process.execPath,
+        TV_CLI: CLI,
+      })
+      .quiet()
+    expect(succeeds(await cli(['member', 'ls', '--vault', name], ownerEnv)).stdout).toContain('ci')
+    expect(succeeds(await cli(['member', 'ls', '--vault', other], ownerEnv)).stdout).not.toContain('ci')
+  },
+)

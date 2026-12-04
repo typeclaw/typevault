@@ -1145,7 +1145,7 @@ describe('sealed grants', () => {
       vault.state,
       await certSigner(60_000),
     )
-    writeFileSync(join(root, 'vault', 'entries', `${target}.json`), JSON.stringify(forged))
+    writeFileSync(join(vault.layout.vault, 'entries', `${target}.json`), JSON.stringify(forged))
 
     expect((await vault.scan()).problems).toContainEqual({
       file: `${target}.json`,
@@ -1206,7 +1206,7 @@ describe('sealed grants', () => {
       vault.state,
       await certSigner(60_000),
     )
-    writeFileSync(join(root, 'vault', 'entries', `${victim.envelope.id}.json`), JSON.stringify(forged))
+    writeFileSync(join(vault.layout.vault, 'entries', `${victim.envelope.id}.json`), JSON.stringify(forged))
 
     expect((await vault.scan()).problems).toContainEqual({
       file: `${victim.envelope.id}.json`,

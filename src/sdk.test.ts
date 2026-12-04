@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, mkdirSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdtempSync, realpathSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 
@@ -24,7 +24,7 @@ mkdirSync(SHORT_TMP, { recursive: true })
 
 let root: string
 let owner: SecretKey
-let daemon: RunningDaemon
+let daemon: RunningDaemon | undefined
 const n = parseEntryName
 
 type Env = Record<string, string>
@@ -59,7 +59,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await daemon.stop()
+  await daemon?.stop()
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -79,11 +79,103 @@ describe('sdk', () => {
   it('reads a sealed grant without the daemon round trip', async () => {
     const grant = await createAdmin(at(root)).grant({ tiers: ['member'], sealed: true })
     expect(grant.startsWith('tvg1:')).toBe(true)
+    // An empty container in CI has no vault files, but the bundle supplies its own values.
+    const dir = join(root, 'empty')
+    mkdirSync(dir)
+    const env = { ...envIn(root), TYPEVAULT_DIR: dir, TYPEVAULT_GRANT: grant }
+    const offline = await createClient({ env })
+    expect((await offline.get(n('openai'))).fields).toMatchObject({ key: { value: 'sk-test-openai' } })
+    await expect(offline.remove(n('openai'))).rejects.toMatchObject({ code: 'unavailable' })
+    const cli = await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} ls --json`
+      .cwd(root)
+      .env(env)
+      .quiet()
+      .json()
+    expect(cli).toMatchObject([{ name: 'openai' }])
+    // The original two-part sealed format (no vault suffix) still selects default.
+    expect(grant.split('.')).toHaveLength(2)
     const client = await createClient({ grant, ...at(root) })
     expect((await client.get(n('openai'))).fields).toEqual({
       key: { type: 'secret' as const, value: 'sk-test-openai' },
     })
   })
+
+  it('reads an unsuffixed sealed grant from a read-only legacy checkout without migrating it', async () => {
+    const grant = await createAdmin(at(root)).grant({ tiers: ['member'], sealed: true })
+    expect(grant.split('.')).toHaveLength(2)
+    const project = join(root, 'ci')
+    const container = join(project, '.typevault')
+    cpSync(globalLayout(envIn(root)).vault, container, { recursive: true })
+    const env = { HOME: root, XDG_CONFIG_HOME: join(root, 'ci-config'), TYPEVAULT_GRANT: grant }
+    chmodSync(container, 0o555)
+    try {
+      const access = await createClient({ dir: container, env })
+      expect((await access.get(n('openai'))).fields).toMatchObject({ key: { value: 'sk-test-openai' } })
+      const got = await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} get openai --reveal`
+        .cwd(project)
+        .env(env)
+        .quiet()
+        .text()
+      expect(got.trim()).toBe('sk-test-openai')
+      expect(existsSync(join(container, 'owner.json'))).toBe(true)
+      expect(existsSync(env.XDG_CONFIG_HOME)).toBe(false)
+    } finally {
+      chmodSync(container, 0o755)
+    }
+  })
+
+  it('uses only the derived socket beneath an empty mount-point container', async () => {
+    const container = join(realpathSync(root), 'project', '.typevault')
+    mkdirSync(container, { recursive: true })
+    const env = { ...envIn(root), TYPEVAULT_DIR: container, HOME: root }
+    const mounted = globalLayout(env)
+    const serverEnv = { ...envIn(root), TYPEVAULT_RUN_DIR: mounted.sockets }
+    // Serve the real checkout at exactly the path an empty checkout derives, without any client override.
+    await daemon?.stop()
+    daemon = await startDaemon({ layout: globalLayout(serverEnv), env: serverEnv, keys: [owner] })
+    const { TYPEVAULT_DIR: _, ...projectEnv } = env
+    const statusCommand = (clientEnv: Env = env) =>
+      Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} daemon status`
+        .cwd(join(root, 'project'))
+        .env(clientEnv)
+        .quiet()
+    const status = await statusCommand().json()
+    expect(status.tiers).toContain('member')
+    const token = await createAdmin({ env }).grant({ tiers: ['member'] })
+    expect((await (await createClient({ env, grant: token })).list()).map((e): string => e.name)).toEqual(['openai'])
+    const localMount = { ...projectEnv, TYPEVAULT_RUN_DIR: mounted.sockets }
+    expect((await statusCommand(localMount).json()).tiers).toContain('member')
+    const got = await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} ls --json`
+      .cwd(join(root, 'project'))
+      .env({ ...projectEnv, TYPEVAULT_GRANT: token })
+      .quiet()
+      .json()
+    expect(got).toMatchObject([{ name: 'openai' }])
+    const mismatch = await statusCommand({ ...localMount, TYPEVAULT_VAULT: 'ops' }).nothrow()
+    expect(mismatch.exitCode).toBe(1)
+    expect(mismatch.stderr.toString()).toContain('socket serves a different vault')
+    await daemon.stop()
+    daemon = undefined
+    expect(await statusCommand({ ...env, TYPEVAULT_RUN_DIR: mounted.sockets }).text()).toBe('not running\n')
+    expect(await statusCommand(localMount).text()).toBe('not running\n')
+  })
+
+  it.each([{}, { TYPEVAULT_RUN_DIR: 'run' }, { TYPEVAULT_STATE_DIR: 'state' }])(
+    'rejects an unknown status vault in an initialized container (%j)',
+    async (overrides) => {
+      const result =
+        await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} --vault typo daemon status`
+          .cwd(root)
+          .env({
+            ...envIn(root),
+            ...Object.fromEntries(Object.entries(overrides).map(([key, dir]) => [key, join(root, dir)])),
+          })
+          .quiet()
+          .nothrow()
+      expect(result.exitCode).toBe(1)
+      expect(result.stderr.toString()).toContain('unknown vault "typo"')
+    },
+  )
 
   it('lists and revokes grants by label', async () => {
     const admin = createAdmin(at(root))
@@ -162,4 +254,21 @@ console.log(JSON.stringify(await admin.list()))`,
     const client = await createClient({ ...at(root), direct: true })
     expect((await client.get(n('stripe'))).fields).toEqual({ key: { type: 'secret' as const, value: 'sk_live_x' } })
   })
+})
+
+it.each([false, true])('routes a named grant without a vault option (sealed=%s)', async (sealed) => {
+  // given ops beside default, served by its own daemon
+  const env = { ...envIn(root), TYPEVAULT_VAULT: 'ops' }
+  const key = await machineVault(env)
+  const vault = await Vault.open(globalLayout(env), [key], env)
+  await new Admin(vault).addTier('ops')
+  const running = await startDaemon({ layout: vault.layout, keys: [key], env })
+  try {
+    const grant = await createAdmin({ ...at(root), vault: 'ops' }).grant({ tiers: ['ops'], sealed })
+    // then only ops is selected, and an explicit conflicting vault is refused
+    expect(await (await createClient({ ...at(root), grant })).list()).toEqual([])
+    await expect(createClient({ ...at(root), grant, vault: 'default' })).rejects.toMatchObject({ code: 'denied' })
+  } finally {
+    await running.stop()
+  }
 })

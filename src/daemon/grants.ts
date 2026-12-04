@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 
 import { z } from 'zod'
 
+import { vaultSuffix } from '../access/grant-vault'
 import type { ScopeChain } from '../access/scope'
 import { randomHex, randomToken, sha256Hex } from '../core/crypto'
 import { utf8 } from '../core/encoding'
@@ -53,7 +54,10 @@ export class GrantStore {
   readonly #path: string
   #records: GrantRecord[]
 
-  constructor(path: string) {
+  readonly #vault: string
+
+  constructor(path: string, vault = 'default') {
+    this.#vault = vault
     this.#path = path
     this.#records = existsSync(path) ? readJsonFile(path, z.array(RecordSchema)) : []
   }
@@ -92,15 +96,17 @@ export class GrantStore {
     }
     this.#records.push(record)
     this.#save()
-    return { token: `${PREFIX}.${record.id}.${secret}`, record }
+    return { token: `${PREFIX}.${record.id}.${secret}${vaultSuffix(this.#vault)}`, record }
   }
 
   /** The grant behind a token plus its ancestors' scopes; any revoked or expired link refuses it. */
   resolve(token: string): ResolvedGrant {
-    const [prefix, id, secret] = token.split('.')
+    const [prefix, id, secret, vault = 'default', extra] = token.split('.')
     const record = this.#records.find((r) => r.id === id)
     if (
       prefix !== PREFIX ||
+      vault !== this.#vault ||
+      extra !== undefined ||
       secret === undefined ||
       record === undefined ||
       !timingSafeEqual(Buffer.from(record.hash, 'hex'), Buffer.from(sha256Hex(utf8(secret)), 'hex'))

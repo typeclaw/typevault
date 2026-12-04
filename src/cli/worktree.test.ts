@@ -49,7 +49,7 @@ it('ends a grant issued in a worktree whose daemon already stopped', async () =>
   const token = succeeds(issued).stdout.trim()
   succeeds(await cli(['daemon', 'stop'], worktree))
   // and whose owner.json is the same owner, written differently
-  const ownerFile = join(worktree, '.typevault', 'owner.json')
+  const ownerFile = localLayout(join(worktree, '.typevault'), owner).ownerFile
   writeFileSync(ownerFile, JSON.stringify(JSON.parse(readFileSync(ownerFile, 'utf8')), null, 4))
 
   // when the vault is locked from the main worktree, and the other one unlocked again
@@ -157,7 +157,7 @@ it("still ends grants in a worktree whose owner can't be read", async () => {
   // given a worktree with grants and a damaged owner.json
   const worktree = await addWorktree()
   const vault = join(worktree, '.typevault')
-  writeFileSync(join(vault, 'owner.json'), '{not json')
+  writeFileSync(localLayout(vault, owner).ownerFile, '{not json')
   const { grantsFile, run: runDir } = localLayout(vault, owner)
   mkdirSync(runDir, { recursive: true })
   writeFileSync(grantsFile, '[]')
@@ -173,7 +173,7 @@ it('leaves the grants of a different vault in a worktree alone', async () => {
   // given a worktree whose vault has another owner, with grants of its own
   const worktree = await addWorktree()
   const vault = join(worktree, '.typevault')
-  writeFileSync(join(vault, 'owner.json'), JSON.stringify({ recipient: 'age1other', signPublic: 'other' }))
+  writeFileSync(localLayout(vault, owner).ownerFile, JSON.stringify({ recipient: 'age1other', signPublic: 'other' }))
   const { grantsFile, run: runDir } = localLayout(vault, owner)
   mkdirSync(runDir, { recursive: true })
   writeFileSync(grantsFile, '[]')

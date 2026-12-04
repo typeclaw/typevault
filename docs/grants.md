@@ -31,6 +31,8 @@ grant, and each has to be issued again after the next unlock. A sealed grant can
 An unlocked session's own token never outlives its daemon.
 
 `TYPEVAULT_GRANT` takes a live grant (`tvl1.…`), a sealed one (`tvg1:…`) or `@path` to a file holding a sealed one.
+A grant selects its issuing vault by name within the selected project or global container. Do not pass a conflicting `--vault` or `TYPEVAULT_VAULT`: the command refuses rather than switching grants. Tokens without a vault name select `default`, so existing sealed grants still work in CI.
+
 Without it, a person's CLI reads through their unlocked session, and a machine member reads with its own key (direct
 mode).
 
@@ -96,11 +98,11 @@ typevault request deploy-otp --id "$REQUEST_ID" --ephemeral -- ./confirm.sh
 
 ## SDK options
 
-`createClient` takes `grant` (default `TYPEVAULT_GRANT`), `dir` and `env`; `dir` (default `TYPEVAULT_DIR`) selects the
-global vault's directory, and without it the vault is chosen like the CLI's. Without a grant it
+`createClient` takes `grant` (default `TYPEVAULT_GRANT`), `vault`, `dir` and `env`; `dir` (default `TYPEVAULT_DIR`) selects the
+global container, and without it the vault is chosen like the CLI's. Without a grant it
 refuses unless you pass `direct: true`, which reads through the unlocked session, or loads a machine member's key
 into your process; keep that to issuers.
-`createAdmin` takes `dir`, `ceiling` and `env`, and offers `grant`, `list` and `revoke`. Both take `global: true` to use
+`createAdmin` takes `vault`, `dir`, `ceiling` and `env`, and offers `grant`, `list` and `revoke`. Both take `global: true` to use
 the global vault, like `-g`, and `stateDir` and `runDir` (see
 [Private state in a directory you choose](vaults-and-members.md#private-state-in-a-directory-you-choose)).
 

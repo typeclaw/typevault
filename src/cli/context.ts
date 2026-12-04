@@ -2,11 +2,12 @@ import { existsSync, readFileSync } from 'node:fs'
 
 import { z } from 'zod'
 
+import { grantText, grantVault } from '../access/grant-vault'
 import { machineKeys } from '../access/keys'
 import { ScopedVault } from '../access/scoped'
 import { readSealedGrant } from '../access/sealed'
 import { SealedAccess } from '../access/sealed-access'
-import type { Access, EntryValue } from '../access/types'
+import type { Access } from '../access/types'
 import { type AdminOp, type AdminResult, runAdminOp } from '../core/admin'
 import { randomToken, type SecretKey, sign } from '../core/crypto'
 import { TypeVaultError } from '../core/errors'
@@ -18,13 +19,20 @@ import {
   unlockIdentity,
   unlockIdentityWithTouchId,
 } from '../core/identity'
-import { findLocalVault, globalLayout, type Layout, localLayout } from '../core/layout'
-import type { EntryName } from '../core/naming'
+import {
+  findLocalVault,
+  globalLayout,
+  hasVaultFiles,
+  type Layout,
+  localLayout,
+  requireLocal,
+  vaultNames,
+  LOCAL_VAULT_DIR,
+} from '../core/layout'
 import { loadState, readOwner } from '../core/state'
 import { touchIdAvailable } from '../core/touch-id'
 import { readSnapshot, Vault } from '../core/vault'
-import { PACKAGE_VERSION } from '../core/version'
-import { callDaemon, isDaemonAlive, servingVersion } from '../daemon/client'
+import { callDaemon, isDaemonAlive, verifyMount } from '../daemon/client'
 import { LiveAccess } from '../daemon/live-access'
 import { ownerWindowMessage } from '../daemon/owner-window'
 import { ChallengeSchema } from '../daemon/protocol'
@@ -37,6 +45,7 @@ import {
   stopDaemon,
   worktreeSessions,
 } from '../daemon/spawn'
+import { migrateVault } from './migrate-vault'
 import { note } from './output'
 import { ownerChange } from './owner-change'
 import { type Passwords, passwords, passwordsFromStdin } from './password'
@@ -54,9 +63,17 @@ export const wantsGlobal = (env: Env): boolean => {
 
 /** The selected vault, or undefined when no project vault is found from `cwd`. Never falls back to the global one. */
 export function findLayout(env: Env, cwd: string = process.cwd()): Layout | undefined {
-  if (wantsGlobal(env)) return globalLayout(env)
-  const dir = findLocalVault(cwd, env)
-  return dir === undefined ? undefined : localLayout(dir, env)
+  const grant = env['TYPEVAULT_GRANT']?.trim()
+  const selected = grant ? { ...env, TYPEVAULT_VAULT: grantVault(grant, env['TYPEVAULT_VAULT']) } : env
+  if (wantsGlobal(env)) return globalLayout(selected)
+  const dir = findLocalVault(cwd, selected)
+  return dir === undefined ? undefined : localLayout(dir, selected)
+}
+
+/** Upgrade the selected container before a CLI command or SDK operation touches it. */
+export async function prepareVault(env: Env): Promise<string | undefined> {
+  const layout = findLayout(env)
+  return layout ? migrateVault(layout, env) : undefined
 }
 
 export function layoutFrom(env: Env, cwd: string = process.cwd()): Layout {
@@ -67,7 +84,7 @@ export function layoutFrom(env: Env, cwd: string = process.cwd()): Layout {
       'no vault here (run `typevault init` to create one, or pass -g for the global vault)',
     )
   }
-  return layout
+  return requireLocal(layout)
 }
 
 /**
@@ -243,13 +260,19 @@ export async function resolveAccess(env: Env): Promise<ResolvedAccess> {
     return { kind: 'direct', access: new ScopedVault(vault, [], identity) }
   }
   if (grant.startsWith('tvl1.')) {
-    const layout = layoutFrom(env)
+    const layout = await connectionLayout(env)
     await checkOwnerPin(layout, env)
     await ensureDaemon(layout, env)
     return { kind: 'live', access: new LiveAccess(layout.agentSocket, grant) }
   }
   if (grant.startsWith('tvg1:') || grant.startsWith('@')) {
-    return { kind: 'sealed', access: new SealedAccess(await readSealedGrant(grant), findLayout(env), env) }
+    const token = grantText(grant)
+    const layout = findLayout({ ...env, TYPEVAULT_GRANT: token })
+    if (layout && hasVaultFiles(layout)) {
+      requireLocal(layout)
+      await verifyMount(layout, env)
+    }
+    return { kind: 'sealed', access: new SealedAccess(await readSealedGrant(token), layout, env) }
   }
   throw new TypeVaultError('invalid', 'TYPEVAULT_GRANT is not a typevault grant')
 }
@@ -304,49 +327,11 @@ async function sessionAccess(
  * `TYPEVAULT_OWNER` is checked against the vault here, before anything is read through it.
  */
 async function checkOwnerPin(layout: Layout, env: Env): Promise<void> {
-  if (isSet(env['TYPEVAULT_OWNER'])) await readSnapshot(layout, env, async () => loadState(layout, env))
-}
-
-/**
- * Which of `names` the global vault holds, when the project vault was asked. It asks only an already unlocked global
- * session: never a password, a daemon start or a trust pin, and listing is not audited. Anything else answers none,
- * so a miss points at `-g` only when the global vault really has the name.
- */
-export async function inGlobalVault(env: Env, names: readonly string[]): Promise<readonly string[]> {
-  if (names.length === 0 || wantsGlobal(env) || isSet(env['TYPEVAULT_GRANT'])) return []
-  const layout = globalLayout(env)
-  if (!existsSync(layout.sessionFile) || (await servingVersion(layout.agentSocket)) !== PACKAGE_VERSION) return []
-  try {
-    const access = new LiveAccess(layout.agentSocket, readFileSync(layout.sessionFile, 'utf8').trim())
-    const held = new Set<string>((await access.list()).map((entry) => entry.name))
-    return names.filter((name) => held.has(name))
-  } catch (error) {
-    // Only a hint: a session that ends meanwhile, or a daemon from another release, gives none.
-    if (error instanceof TypeVaultError || (error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
-      return []
-    }
-    throw error
-  }
-}
-
-/** `access.get`, whose miss says so when the global vault has the name. */
-export async function getEntry(access: Access, name: EntryName, reason?: string): Promise<EntryValue> {
-  try {
-    return await access.get(name, reason)
-  } catch (error) {
-    if (
-      error instanceof TypeVaultError &&
-      error.code === 'not_found' &&
-      (await inGlobalVault(process.env, [name])).length > 0
-    ) {
-      throw new TypeVaultError(
-        'not_found',
-        `${error.message} in the project vault; the global vault has it: rerun with -g`,
-        { cause: error },
-      )
-    }
-    throw error
-  }
+  if (
+    existsSync(layout.ownerFile) &&
+    (isSet(env['TYPEVAULT_OWNER']) || (isSet(env['TYPEVAULT_STATE_DIR']) && existsSync(layout.trustFile)))
+  )
+    await readSnapshot(layout, env, async () => loadState(layout, env))
 }
 
 /** How long an unlocked session lasts unless `unlock --for` says otherwise. */
@@ -354,9 +339,29 @@ export const DEFAULT_SESSION_MS = 8 * 60 * 60_000
 
 export const accessOf = async (env: Env): Promise<Access> => (await resolveAccess(env)).access
 
+/** A sandbox may mount the socket without the vault files. In that case its daemon identifies the vault. */
+export async function connectionLayout(env: Env, purpose: 'access' | 'status' = 'access'): Promise<Layout> {
+  const mountedStatus = purpose === 'status' && (env['TYPEVAULT_RUN_DIR'] || env['TYPEVAULT_STATE_DIR'])
+  // An explicit endpoint stays selected even when shutdown removes the socket used for project discovery.
+  const layout = findLayout(env) ?? (mountedStatus ? localLayout(LOCAL_VAULT_DIR, env) : undefined)
+  if (layout) {
+    const serving = await verifyMount(layout, env)
+    if (
+      !hasVaultFiles(layout) &&
+      (serving || mountedStatus) &&
+      (purpose !== 'status' || vaultNames(layout.container).length === 0)
+    )
+      return layout
+    return requireLocal(layout)
+  }
+  return layoutFrom(env)
+}
+
 /** A call on this process's admin socket (`TYPEVAULT_CEILING`, default `default`), starting the daemon if needed. */
 export async function adminCall<T>(env: Env, path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
-  const layout = layoutFrom(env)
+  await prepareVault(env)
+  const layout = await connectionLayout(env)
+  await checkOwnerPin(layout, env)
   await ensureDaemon(layout, env)
   return callDaemon(layout.adminSocket(env['TYPEVAULT_CEILING'] ?? 'default'), path, body, schema)
 }

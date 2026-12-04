@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn, setDefaultTimeout } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -141,11 +141,14 @@ it('asks to approve the owner change through a locked session or a grant', async
     // Written under the real platform: Windows refuses the directory fsync a mocked macOS would do.
     if (platform !== undefined) Object.defineProperty(process, 'platform', platform)
     writeIdentity(env, alice)
+    const vault = join(env.TYPEVAULT_DIR, 'vaults', 'default')
+    mkdirSync(vault, { recursive: true })
+    writeFileSync(join(vault, 'owner.json'), '{}')
     setPlatform('darwin')
     commandIs(commandPath({ subCommands: { tier } }, ['tier', 'add', 'ops']))
     touches = 0
 
-    // when it runs (the vault itself is missing, so it fails right after the prompt)
+    // when it runs (the owner file is invalid, so it fails right after the prompt)
     await expect(
       runAdmin(env, { op: 'tier.add', name: 'ops' }).finally(() => rmSync(home, { recursive: true, force: true })),
     ).rejects.toThrow()

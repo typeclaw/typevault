@@ -169,7 +169,7 @@ it(
 )
 
 it(
-  'a name missing from the project vault points at the global vault only while an unlocked global session has it',
+  'a miss never looks in another vault, even if its session is unlocked',
   async () => {
     // given a project vault, and a global vault holding openai, both unlocked
     const alice = actor('alice', { HOME: join(base, 'home') })
@@ -181,9 +181,9 @@ it(
     await ok(global, withPassword('unlock'), line('a'))
     await ok(global, ['set', 'typevault://openai', '--preset', 'api_key', '--stdin'], 'sk-global')
 
-    // when the project vault is asked for it, the miss names the global vault
-    expect(await fails(alice, ['get', 'typevault://openai'])).toContain('the global vault has it: rerun with -g')
-    expect((await ok(alice, ['run', '--only', 'typevault://openai', '--', 'true'])).stderr).toContain(
+    // when the project vault is asked for it, the miss reveals nothing about the global vault
+    expect(await fails(alice, ['get', 'typevault://openai'])).not.toContain('global')
+    expect((await ok(alice, ['run', '--only', 'typevault://openai', '--', 'true'])).stderr).not.toContain(
       'the global vault has openai: rerun with -g',
     )
 

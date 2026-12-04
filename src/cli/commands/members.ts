@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
+import { resolve } from 'node:path'
 
 import { defineCommand } from 'citty'
 
@@ -20,7 +21,7 @@ import {
   sealMemberKeyForTouchId,
   writeIdentity,
 } from '../../core/identity'
-import { vaultIdOf } from '../../core/layout'
+import { globalVaultDir, vaultIdOf } from '../../core/layout'
 import { Vault } from '../../core/vault'
 import { lockVault } from '../../daemon/spawn'
 import { export1Password, identityTitle } from '../../export/1password'
@@ -81,9 +82,13 @@ export const joinCommand = defineCommand({
       atomicWrite(copy, identity.sealedKey)
       note(`wrote ${copy} (sealed by your password); commit it`)
     }
+    const select = `${layout.scope === 'global' ? ' -g' : ''} --vault ${layout.name}`
+    const container = resolve(layout.container)
+    const custom = env['TYPEVAULT_DIR'] && container !== resolve(globalVaultDir({ ...env, TYPEVAULT_DIR: undefined }))
+    const prefix = custom ? `TYPEVAULT_DIR='${container.replaceAll("'", "'\\''")}' ` : ''
     note('ask an owner to run:')
     print(
-      `typevault member add ${identity.name} ${encodeMemberPublic(memberPublicOfIdentity(identity))} --tier <tiers>`,
+      `${prefix}typevault${select} member add ${identity.name} ${encodeMemberPublic(memberPublicOfIdentity(identity))} --tier <tiers>`,
     )
   },
 })
@@ -251,9 +256,7 @@ export const unlock = defineCommand({
 export const lock = defineCommand({
   meta: { name: 'lock', description: 'Lock this vault now: stops the daemon and ends every session and live grant' },
   async run() {
-    const layout = findLayout(process.env)
-    if (layout === undefined) throw new TypeVaultError('not_found', 'no vault here')
-    const locked = await lockVault(layout, process.env)
+    const locked = await lockVault(layoutFrom(process.env), process.env)
     print(locked ? 'locked' : 'already locked')
   },
 })

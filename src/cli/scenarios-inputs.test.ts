@@ -131,7 +131,7 @@ it(
   async () => {
     // given an unlocked vault whose only entry file is damaged
     const alice = await unlockedVault()
-    const entries = join(project, '.typevault', 'entries')
+    const entries = join(project, '.typevault', 'vaults', 'default', 'entries')
     const [file] = readdirSync(entries)
     if (file === undefined) throw new Error('the entry was not stored')
     writeFileSync(join(entries, file), '{not json')

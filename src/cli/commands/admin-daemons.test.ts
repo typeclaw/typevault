@@ -1,15 +1,23 @@
 import { expect, it } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 
 import { generateSecretKey, publicKeyOf } from '../../core/crypto'
-import { globalLayout, localLayout, type Layout } from '../../core/layout'
+import { globalLayout, localLayout, vaultLayout, type Layout } from '../../core/layout'
 import { ownerDoc } from '../../core/owner-trust'
 import { PACKAGE_VERSION } from '../../core/version'
 import { servingPid, servingVersion } from '../../daemon/client'
 import { GrantStore } from '../../daemon/grants'
 import { ensureDaemon } from '../../daemon/spawn'
-import { inGlobalVault } from '../context'
 import { base, cli, otherReleaseDaemon, owner, PASSWORD, project, succeeds } from './admin.harness'
 
 it.each([
@@ -77,7 +85,7 @@ it.each([
   const outside = join(base, 'outside.txt')
   writeFileSync(outside, 'keep me')
   succeeds(await cli(['passwd', '--vault-password-stdin'], owner, `${PASSWORD}\nnew password\n`))
-  const vault = join(project, '.typevault')
+  const vault = localLayout(join(project, '.typevault'), owner).vault
   plant(vault, outside)
 
   // when the owner unlocks
@@ -284,7 +292,10 @@ it('does not list through an old global session for a project lookup hint', asyn
   await otherReleaseDaemon(layout)
   writeFileSync(layout.sessionFile, issueSavedGrant(layout), { mode: 0o600 })
 
-  expect(await inGlobalVault({ ...owner, HOME: base }, ['missing'])).toEqual([])
+  const miss = await cli(['get', 'missing', '--vault-password-stdin'], { ...owner, HOME: base }, `${PASSWORD}\n`)
+  expect(miss.code).toBe(1)
+  expect(miss.stderr).toContain('no entry')
+  expect(miss.stderr).not.toContain('global vault')
   expect(existsSync(join(layout.sockets, 'requests'))).toBe(false)
 })
 
@@ -417,3 +428,77 @@ it('replaces a daemon that holds no session when its owner unlocks', async () =>
   succeeds(await cli(['set', 'typevault://openai', '--preset', 'api_key', '--stdin'], owner, 'sk-test-1'))
   expect(JSON.parse(succeeds(await cli(['ls', '--json'], owner)).stdout)).toMatchObject([{ name: 'openai' }])
 }, 30_000)
+
+it.each([false, true])('locks an old root-layout daemon before migration (explicit mounts: %s)', async (explicit) => {
+  const container = join(project, '.typevault')
+  const next = localLayout(container, owner)
+  const env = explicit ? { ...owner, TYPEVAULT_STATE_DIR: next.root, TYPEVAULT_RUN_DIR: join(base, 'sockets') } : owner
+  const old = vaultLayout('local', container, env, 'default', container)
+  for (const file of readdirSync(next.vault)) renameSync(join(next.vault, file), join(container, file))
+  rmSync(join(container, 'vaults'), { recursive: true })
+  if (!explicit) renameSync(next.root, old.root)
+  const daemon = await otherReleaseDaemon(old)
+  writeFileSync(old.grantsFile, '[]')
+  succeeds(await cli(['identity', 'show'], env))
+  expect(await daemon.exited).toBe(0)
+  expect(existsSync(next.ownerFile)).toBe(true)
+  expect(existsSync(next.grantsFile)).toBe(false)
+})
+
+it('stops an unnamed legacy daemon on explicit mounts for a named vault', async () => {
+  succeeds(await cli(['vault', 'add', 'ops'], owner))
+  const ops = localLayout(join(project, '.typevault'), { ...owner, TYPEVAULT_VAULT: 'ops' })
+  const env = {
+    ...owner,
+    TYPEVAULT_VAULT: 'ops',
+    TYPEVAULT_STATE_DIR: ops.root,
+    TYPEVAULT_RUN_DIR: join(base, 'sockets'),
+  }
+  const daemon = await otherReleaseDaemon(localLayout(ops.container, env))
+  succeeds(await cli(['daemon', 'stop'], env))
+  expect(await daemon.exited).toBe(0)
+})
+
+it.each(['ls', 'daemon stop'])('locks an old daemon for %j on a pulled vault with fixed state', async (command) => {
+  const key = await addMachineMember()
+  const container = join(project, '.typevault')
+  const layout = localLayout(container, owner)
+  const env = {
+    ...owner,
+    TYPEVAULT_STATE_DIR: layout.root,
+    TYPEVAULT_RUN_DIR: join(base, 'sockets'),
+    TYPEVAULT_KEY: key,
+  }
+  const old = vaultLayout('local', container, env, 'default', container)
+  const daemon = await otherReleaseDaemon(old)
+  const token = issueSavedGrant(old)
+  succeeds(await cli(command.split(' '), env))
+  expect(await servingPid(old.agentSocket)).toBeUndefined()
+  expect(await daemon.exited).toBe(0)
+  expect(() => new GrantStore(old.grantsFile).resolve(token)).toThrow('unknown grant')
+})
+
+it.each(['select', 'add'])('migrates default with its own state when mounts select ops (%s)', async (mode) => {
+  const container = join(project, '.typevault')
+  const next = localLayout(container, owner),
+    old = vaultLayout('local', container, owner, 'default', container)
+  const pin = readFileSync(next.trustFile)
+  for (const name of readdirSync(next.vault)) renameSync(join(next.vault, name), join(container, name))
+  rmSync(join(container, 'vaults'), { recursive: true })
+  renameSync(next.root, old.root)
+  const defaultToken = issueSavedGrant(old)
+  const env = { ...owner, TYPEVAULT_STATE_DIR: join(base, 'ops-state'), TYPEVAULT_RUN_DIR: join(base, 'ops-run') }
+  if (mode === 'select') {
+    const ops = localLayout(container, { ...env, TYPEVAULT_VAULT: 'ops' })
+    mkdirSync(ops.run, { recursive: true })
+    const token = issueSavedGrant(ops)
+    succeeds(await cli(['--vault', 'ops', 'identity', 'show'], env))
+    expect(new GrantStore(ops.grantsFile).resolve(token).record.label).toBe('test grant')
+  } else {
+    succeeds(await cli(['vault', 'add', 'ops'], env))
+    expect(existsSync(join(env.TYPEVAULT_STATE_DIR, 'upgrade.lock'))).toBe(false)
+  }
+  expect(readFileSync(next.trustFile)).toEqual(pin)
+  expect(existsSync(old.root)).toBe(false)
+  expect(() => new GrantStore(next.grantsFile).resolve(defaultToken)).toThrow('unknown grant')
+})

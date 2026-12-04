@@ -8,13 +8,14 @@ import { Admin } from '../../core/admin'
 import { adoptCertWrites, type ExpiredPin } from '../../core/adopt'
 import { doctor as runDoctor } from '../../core/doctor'
 import { TypeVaultError } from '../../core/errors'
-import { founderOf, initGlobalVault, initLocalVault } from '../../core/init'
+import { founderOf, initLayout, requireUnusedState } from '../../core/init'
 import { globalLayout, type Layout, LOCAL_VAULT_DIR, localLayout } from '../../core/layout'
 import { parseEntryName } from '../../core/naming'
 import { Vault } from '../../core/vault'
+import { verifyMount } from '../../daemon/client'
 import { GrantStore } from '../../daemon/grants'
 import { stopDaemon } from '../../daemon/spawn'
-import { layoutFrom, openDirect, openPublic, runAdmin, wantsGlobal } from '../context'
+import { type Env, layoutFrom, openDirect, openPublic, runAdmin, wantsGlobal } from '../context'
 import { csv, note, print, table } from '../output'
 import { ensureIdentity, identityArgs } from './members'
 
@@ -23,21 +24,28 @@ export const init = defineCommand({
   args: identityArgs,
   async run({ args }) {
     const env = process.env
-    const founder = founderOf(await ensureIdentity(env, args))
-    const global = wantsGlobal(env)
-    const dir = join(process.cwd(), LOCAL_VAULT_DIR)
-    await stopStaleDaemon(global ? globalLayout(env) : localLayout(dir, env))
-    const { layout, owner } = global ? await initGlobalVault(founder, env) : await initLocalVault(dir, founder, env)
-    await new Admin(await Vault.open(layout, [owner], env)).addTier(STARTER_TIER)
-    print(`vault created at ${layout.vault} with tier "${STARTER_TIER}", owned by ${founder.name}`)
-    note(
-      global
-        ? 'It holds no key in the clear: safe to sync with git.'
-        : `Commit ${LOCAL_VAULT_DIR}/: it holds no key in the clear.`,
-    )
-    note('next: typevault set <name> --stdin (more tiers: typevault tier add <name>)')
+    if ((env['TYPEVAULT_VAULT'] ?? 'default') !== 'default')
+      throw new TypeVaultError('invalid', 'init creates default; use typevault vault add <name>')
+    const layout = wantsGlobal(env) ? globalLayout(env) : localLayout(join(process.cwd(), LOCAL_VAULT_DIR), env)
+    await initialize(layout, env, args)
   },
 })
+
+export async function initialize(layout: Layout, env: Env, args: Parameters<typeof ensureIdentity>[1]): Promise<void> {
+  requireUnusedState(layout, env)
+  await verifyMount(layout, env)
+  const founder = founderOf(await ensureIdentity(env, args))
+  await stopStaleDaemon(layout)
+  const { owner } = await initLayout(layout, founder)
+  await new Admin(await Vault.open(layout, [owner], env)).addTier(STARTER_TIER)
+  print(`vault created at ${layout.vault} with tier "${STARTER_TIER}", owned by ${founder.name}`)
+  note(
+    layout.scope === 'global'
+      ? 'It holds no key in the clear: safe to sync with git.'
+      : 'Commit .typevault/: it holds no key in the clear.',
+  )
+  note('next: typevault set <name> --stdin (more tiers: typevault tier add <name>)')
+}
 
 /** A daemon still running here served a vault that no longer exists; a new vault can't start beside it. */
 async function stopStaleDaemon(layout: Layout): Promise<void> {
