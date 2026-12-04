@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { chmodSync, cpSync, existsSync, mkdtempSync, rmSync, mkdirSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdtempSync, realpathSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 
@@ -24,7 +24,7 @@ mkdirSync(SHORT_TMP, { recursive: true })
 
 let root: string
 let owner: SecretKey
-let daemon: RunningDaemon
+let daemon: RunningDaemon | undefined
 const n = parseEntryName
 
 type Env = Record<string, string>
@@ -59,7 +59,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await daemon.stop()
+  await daemon?.stop()
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -123,6 +123,59 @@ describe('sdk', () => {
       chmodSync(container, 0o755)
     }
   })
+
+  it('uses only the derived socket beneath an empty mount-point container', async () => {
+    const container = join(realpathSync(root), 'project', '.typevault')
+    mkdirSync(container, { recursive: true })
+    const env = { ...envIn(root), TYPEVAULT_DIR: container, HOME: root }
+    const mounted = globalLayout(env)
+    const serverEnv = { ...envIn(root), TYPEVAULT_RUN_DIR: mounted.sockets }
+    // Serve the real checkout at exactly the path an empty checkout derives, without any client override.
+    await daemon?.stop()
+    daemon = await startDaemon({ layout: globalLayout(serverEnv), env: serverEnv, keys: [owner] })
+    const { TYPEVAULT_DIR: _, ...projectEnv } = env
+    const statusCommand = (clientEnv: Env = env) =>
+      Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} daemon status`
+        .cwd(join(root, 'project'))
+        .env(clientEnv)
+        .quiet()
+    const status = await statusCommand().json()
+    expect(status.tiers).toContain('member')
+    const token = await createAdmin({ env }).grant({ tiers: ['member'] })
+    expect((await (await createClient({ env, grant: token })).list()).map((e): string => e.name)).toEqual(['openai'])
+    const localMount = { ...projectEnv, TYPEVAULT_RUN_DIR: mounted.sockets }
+    expect((await statusCommand(localMount).json()).tiers).toContain('member')
+    const got = await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} ls --json`
+      .cwd(join(root, 'project'))
+      .env({ ...projectEnv, TYPEVAULT_GRANT: token })
+      .quiet()
+      .json()
+    expect(got).toMatchObject([{ name: 'openai' }])
+    const mismatch = await statusCommand({ ...localMount, TYPEVAULT_VAULT: 'ops' }).nothrow()
+    expect(mismatch.exitCode).toBe(1)
+    expect(mismatch.stderr.toString()).toContain('socket serves a different vault')
+    await daemon.stop()
+    daemon = undefined
+    expect(await statusCommand({ ...env, TYPEVAULT_RUN_DIR: mounted.sockets }).text()).toBe('not running\n')
+    expect(await statusCommand(localMount).text()).toBe('not running\n')
+  })
+
+  it.each([{}, { TYPEVAULT_RUN_DIR: 'run' }, { TYPEVAULT_STATE_DIR: 'state' }])(
+    'rejects an unknown status vault in an initialized container (%j)',
+    async (overrides) => {
+      const result =
+        await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} --vault typo daemon status`
+          .cwd(root)
+          .env({
+            ...envIn(root),
+            ...Object.fromEntries(Object.entries(overrides).map(([key, dir]) => [key, join(root, dir)])),
+          })
+          .quiet()
+          .nothrow()
+      expect(result.exitCode).toBe(1)
+      expect(result.stderr.toString()).toContain('unknown vault "typo"')
+    },
+  )
 
   it('lists and revokes grants by label', async () => {
     const admin = createAdmin(at(root))

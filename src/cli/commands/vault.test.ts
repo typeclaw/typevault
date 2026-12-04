@@ -84,3 +84,21 @@ it('lists remote descriptors but never opens one, including a remote default', a
   expect(succeeds(await cli(['vault', 'ls'], owner)).stdout).toMatch(/default\s+remote\s+locked/)
   expect(succeeds(await cli(['tier', 'ls', '--vault', 'ops'], owner)).stdout).toContain('default')
 })
+
+it('does not lock default through state and sockets reused for ops', async () => {
+  succeeds(await cli(['vault', 'add', 'ops'], owner))
+  const layout = localLayout(join(project, '.typevault'), owner)
+  succeeds(await cli(['unlock', '--vault-password-stdin'], owner, PASSWORD + '\n'))
+  const wrong = {
+    ...owner,
+    TYPEVAULT_VAULT: 'ops',
+    TYPEVAULT_STATE_DIR: layout.root,
+    TYPEVAULT_RUN_DIR: layout.sockets,
+  }
+  expect((await cli(['lock'], wrong)).stderr).toContain('vault owner changed without a trusted handover')
+  // With the correct state but the wrong socket, the daemon's name alone still refuses the lock.
+  expect(
+    (await cli(['lock'], { ...owner, TYPEVAULT_VAULT: 'ops', TYPEVAULT_RUN_DIR: layout.sockets })).stderr,
+  ).toContain('the mounted socket serves a different vault')
+  expect(await isDaemonAlive(layout.agentSocket)).toBe(true)
+})

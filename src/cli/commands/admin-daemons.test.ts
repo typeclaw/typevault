@@ -429,21 +429,34 @@ it('replaces a daemon that holds no session when its owner unlocks', async () =>
   expect(JSON.parse(succeeds(await cli(['ls', '--json'], owner)).stdout)).toMatchObject([{ name: 'openai' }])
 }, 30_000)
 
-it('locks an old root-layout daemon before even an identity command migrates the vault', async () => {
-  // given the harness vault as it existed before named vaults, served by the previous release
-  const container = join(project, '.typevault'),
-    next = localLayout(container, owner),
-    old = vaultLayout('local', container, owner, 'default', container)
+it.each([false, true])('locks an old root-layout daemon before migration (explicit mounts: %s)', async (explicit) => {
+  const container = join(project, '.typevault')
+  const next = localLayout(container, owner)
+  const env = explicit ? { ...owner, TYPEVAULT_STATE_DIR: next.root, TYPEVAULT_RUN_DIR: join(base, 'sockets') } : owner
+  const old = vaultLayout('local', container, env, 'default', container)
   for (const file of readdirSync(next.vault)) renameSync(join(next.vault, file), join(container, file))
   rmSync(join(container, 'vaults'), { recursive: true })
-  renameSync(next.root, old.root)
+  if (!explicit) renameSync(next.root, old.root)
   const daemon = await otherReleaseDaemon(old)
   writeFileSync(old.grantsFile, '[]')
-  // then the unrelated command stops the daemon and revokes its grants before publishing the new layout
-  succeeds(await cli(['identity', 'show'], owner))
+  succeeds(await cli(['identity', 'show'], env))
   expect(await daemon.exited).toBe(0)
   expect(existsSync(next.ownerFile)).toBe(true)
   expect(existsSync(next.grantsFile)).toBe(false)
+})
+
+it('stops an unnamed legacy daemon on explicit mounts for a named vault', async () => {
+  succeeds(await cli(['vault', 'add', 'ops'], owner))
+  const ops = localLayout(join(project, '.typevault'), { ...owner, TYPEVAULT_VAULT: 'ops' })
+  const env = {
+    ...owner,
+    TYPEVAULT_VAULT: 'ops',
+    TYPEVAULT_STATE_DIR: ops.root,
+    TYPEVAULT_RUN_DIR: join(base, 'sockets'),
+  }
+  const daemon = await otherReleaseDaemon(localLayout(ops.container, env))
+  succeeds(await cli(['daemon', 'stop'], env))
+  expect(await daemon.exited).toBe(0)
 })
 
 it.each(['ls', 'daemon stop'])('locks an old daemon for %j on a pulled vault with fixed state', async (command) => {

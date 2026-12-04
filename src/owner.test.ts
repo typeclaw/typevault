@@ -485,10 +485,12 @@ console.log(JSON.stringify({
       await daemon.stop()
     }
 
-    // and once it has stopped, its claim and lock are released and initialization goes ahead
+    // Once stopped, the locks are released; the pin still belongs to the old owner.
     expect(existsSync(layout.daemonHolder)).toBe(false)
     expect(isLockHeld(layout.daemonLock)).toBe(false)
-    await initVault({ dir, stateDir, founder: await createMachineIdentity({ name: 'agent' }) })
+    const founder = await createMachineIdentity({ name: 'agent' })
+    await expect(initVault({ dir, stateDir, founder })).rejects.toMatchObject({ code: 'conflict' })
+    await initVault({ dir, stateDir: join(base, 'fresh-state'), founder })
   })
 
   it('tells a missing vault, a stranger key and a member key apart, and never initializes over a vault', async () => {
@@ -521,4 +523,27 @@ it('refuses a shared state directory pinned to a different named vault', async (
   await initVault({ dir, stateDir: join(base, 'ops-state'), vault: 'ops', founder })
   // when ops is opened through the state pinned to default, the pin still wins
   await expect(openVault({ dir, stateDir, vault: 'ops', key: founder.key })).rejects.toMatchObject({ code: 'tampered' })
+})
+
+it('keeps the pin and revision marks when CLI or SDK init points default at stopped ops state', async () => {
+  const founder = await createMachineIdentity({ name: 'agent' })
+  await initVault({ dir, stateDir, vault: 'ops', founder })
+  const owner = await openVault({ dir, stateDir, vault: 'ops', key: founder.key })
+  await owner.tiers.add('member')
+  const env = { HOME: base, TYPEVAULT_DIR: dir, TYPEVAULT_STATE_DIR: stateDir }
+  const layout = localLayout(dir, env)
+  const state = () => [readFileSync(layout.trustFile), readFileSync(layout.revisionsFile)]
+  const before = state()
+  const proc = Bun.spawn([process.execPath, CLI, 'init', '--machine', '--name', 'agent'], {
+    cwd: agent,
+    env,
+    stdout: 'ignore',
+    stderr: 'pipe',
+  })
+  expect(await proc.exited).toBe(1)
+  expect(await new Response(proc.stderr).text()).toContain('unused state directory')
+  expect(state()).toEqual(before)
+  await expect(initVault({ dir, stateDir, founder })).rejects.toMatchObject({ code: 'conflict' })
+  expect(state()).toEqual(before)
+  expect(existsSync(layout.ownerFile)).toBe(false)
 })

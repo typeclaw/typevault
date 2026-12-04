@@ -35,6 +35,12 @@ export const initGlobalVault = (founder: Founder, env: Env = process.env): Promi
 export const initLocalVault = (dir: string, founder: Founder, env: Env = process.env): Promise<Created> =>
   initLayout(localLayout(dir, env), founder)
 
+/** With no owner file, a new owner cannot prove it belongs to an explicitly mounted state directory. */
+export function requireUnusedState(layout: Layout, env: Env): void {
+  if (!existsSync(layout.ownerFile) && env['TYPEVAULT_STATE_DIR'] && existsSync(layout.trustFile))
+    throw new TypeVaultError('conflict', 'choose an unused state directory for the new vault')
+}
+
 export async function initLayout(layout: Layout, founder: Founder): Promise<Created> {
   refuseExisting(layout.ownerFile, layout.vault)
   if (existsSync(join(layout.container, 'operator.json')))

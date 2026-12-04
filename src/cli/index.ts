@@ -7,6 +7,7 @@ import { grantVault, isSealedGrant } from '../access/grant-vault'
 import { TypeVaultError } from '../core/errors'
 import { hasVaultFiles, requireLocal, validateVaultName } from '../core/layout'
 import { PACKAGE_VERSION } from '../core/version'
+import { verifyMount } from '../daemon/client'
 import { lockedAfterUpgrade, LOCKED_MESSAGE } from '../daemon/spawn'
 import { ceiling, doctor, tier, init, key, signer } from './commands/admin'
 import { daemon } from './commands/daemon'
@@ -128,12 +129,17 @@ if (wantsUsage || wantsVersion) {
     const namedTarget = command.words[0] === 'vault' && (command.words[1] === 'add' || command.words[1] === 'rm')
     if (!daemonRun && !bundledRead && !namedTarget) lockReason = await prepareVault(process.env)
     const deviceIdentity = ownArgs[0] === 'identity' && (ownArgs[1] === 'show' || ownArgs[1] === 'export')
-    if (!daemonRun && !deviceIdentity && ownArgs[0] !== 'vault' && ownArgs[0] !== 'init') {
+    const daemonStatus = command.words[0] === 'daemon' && command.words[1] === 'status'
+    if (!daemonRun && !daemonStatus && !deviceIdentity && ownArgs[0] !== 'vault' && ownArgs[0] !== 'init') {
       const layout = findLayout(process.env)
-      const sealed = grant?.startsWith('tvg1:') || grant?.startsWith('@')
-      if (layout && existsSync(layout.container) && (!sealed || hasVaultFiles(layout))) requireLocal(layout)
+      const socketOrBundle = grant || ownArgs[0] === 'grant'
+      if (layout && existsSync(layout.container) && (!socketOrBundle || hasVaultFiles(layout))) {
+        requireLocal(layout)
+        await verifyMount(layout, process.env)
+      }
     }
-    if (!(lockReason && command.words[0] === 'daemon' && command.words[1] === 'stop')) await runCommand(main, { rawArgs })
+    if (!(lockReason && command.words[0] === 'daemon' && command.words[1] === 'stop'))
+      await runCommand(main, { rawArgs })
   } catch (error) {
     if (error instanceof TypeVaultError) {
       const message =

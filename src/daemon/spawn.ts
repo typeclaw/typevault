@@ -17,7 +17,7 @@ import { readOwner } from '../core/owner-trust'
 import { hasWorktreeOwner } from '../core/state'
 import { PACKAGE_VERSION } from '../core/version'
 import { worktreeVaults } from '../core/worktrees'
-import { callDaemon, isDaemonAlive, servingPid, servingVersion } from './client'
+import { callDaemon, isDaemonAlive, servingPid, servingVersion, verifyMount } from './client'
 
 type Env = Readonly<Record<string, string | undefined>>
 
@@ -125,6 +125,7 @@ export async function lockVault(
   env: Env,
   { otherVaults = true, selected = layout }: { readonly otherVaults?: boolean; readonly selected?: Layout } = {},
 ): Promise<boolean> {
+  await verifyMount(layout, env)
   // An owner that can't be read doesn't prove another vault, so lock still reaches it.
   // Every key the signature-verified handover chain passed through, ending at the current one.
   const ownerKeys = (target: Layout): ReadonlySet<string> | undefined => {

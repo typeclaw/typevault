@@ -5,6 +5,7 @@ import { defineCommand } from 'citty'
 
 import { TypeVaultError } from '../../core/errors'
 import { claimDaemon } from '../../core/holder'
+import { requireUnusedState } from '../../core/init'
 import { localLayout, requireLocal, validateVaultName, vaultNames, type Layout } from '../../core/layout'
 import { holdLock, withLock } from '../../core/lock'
 import { readOwner, trustOwner } from '../../core/owner-trust'
@@ -35,8 +36,7 @@ export const vault = defineCommand({
         const layout = target(process.env, args.name)
         await migrateVault(layout, process.env)
         if (existsSync(layout.vault)) throw new TypeVaultError('conflict', 'vault already exists: ' + args.name)
-        if (process.env['TYPEVAULT_STATE_DIR'] && existsSync(layout.trustFile))
-          throw new TypeVaultError('conflict', 'choose an unused state directory for the new vault')
+        requireUnusedState(layout, process.env)
         mkdirSync(dirname(layout.vault), { recursive: true })
         mkdirSync(layout.vault)
         try {
@@ -71,7 +71,8 @@ export const vault = defineCommand({
                 })
           const remote = existsSync(join(layout.vault, 'remote.json'))
           if (!remote && !existsSync(layout.ownerFile)) continue
-          const unlocked = !remote && (await hasSession(layout, async (socket) => (await servingVault(socket)) === name))
+          const unlocked =
+            !remote && (await hasSession(layout, async (socket) => (await servingVault(socket))?.vault === name))
           rows.push([name, remote ? 'remote' : 'local', unlocked ? 'unlocked' : 'locked'])
         }
         print(table(rows))

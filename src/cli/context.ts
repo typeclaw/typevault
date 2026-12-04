@@ -19,11 +19,20 @@ import {
   unlockIdentity,
   unlockIdentityWithTouchId,
 } from '../core/identity'
-import { findLocalVault, globalLayout, hasVaultFiles, type Layout, localLayout, requireLocal } from '../core/layout'
+import {
+  findLocalVault,
+  globalLayout,
+  hasVaultFiles,
+  type Layout,
+  localLayout,
+  requireLocal,
+  vaultNames,
+  LOCAL_VAULT_DIR,
+} from '../core/layout'
 import { loadState, readOwner } from '../core/state'
 import { touchIdAvailable } from '../core/touch-id'
 import { readSnapshot, Vault } from '../core/vault'
-import { callDaemon, isDaemonAlive, servingVault } from '../daemon/client'
+import { callDaemon, isDaemonAlive, verifyMount } from '../daemon/client'
 import { LiveAccess } from '../daemon/live-access'
 import { ownerWindowMessage } from '../daemon/owner-window'
 import { ChallengeSchema } from '../daemon/protocol'
@@ -57,7 +66,7 @@ export function findLayout(env: Env, cwd: string = process.cwd()): Layout | unde
   const grant = env['TYPEVAULT_GRANT']?.trim()
   const selected = grant ? { ...env, TYPEVAULT_VAULT: grantVault(grant, env['TYPEVAULT_VAULT']) } : env
   if (wantsGlobal(env)) return globalLayout(selected)
-  const dir = findLocalVault(cwd, env)
+  const dir = findLocalVault(cwd, selected)
   return dir === undefined ? undefined : localLayout(dir, selected)
 }
 
@@ -259,7 +268,10 @@ export async function resolveAccess(env: Env): Promise<ResolvedAccess> {
   if (grant.startsWith('tvg1:') || grant.startsWith('@')) {
     const token = grantText(grant)
     const layout = findLayout({ ...env, TYPEVAULT_GRANT: token })
-    if (layout && hasVaultFiles(layout)) requireLocal(layout)
+    if (layout && hasVaultFiles(layout)) {
+      requireLocal(layout)
+      await verifyMount(layout, env)
+    }
     return { kind: 'sealed', access: new SealedAccess(await readSealedGrant(token), layout, env) }
   }
   throw new TypeVaultError('invalid', 'TYPEVAULT_GRANT is not a typevault grant')
@@ -315,7 +327,10 @@ async function sessionAccess(
  * `TYPEVAULT_OWNER` is checked against the vault here, before anything is read through it.
  */
 async function checkOwnerPin(layout: Layout, env: Env): Promise<void> {
-  if (isSet(env['TYPEVAULT_OWNER']) || (isSet(env['TYPEVAULT_STATE_DIR']) && existsSync(layout.trustFile)))
+  if (
+    existsSync(layout.ownerFile) &&
+    (isSet(env['TYPEVAULT_OWNER']) || (isSet(env['TYPEVAULT_STATE_DIR']) && existsSync(layout.trustFile)))
+  )
     await readSnapshot(layout, env, async () => loadState(layout, env))
 }
 
@@ -325,13 +340,19 @@ export const DEFAULT_SESSION_MS = 8 * 60 * 60_000
 export const accessOf = async (env: Env): Promise<Access> => (await resolveAccess(env)).access
 
 /** A sandbox may mount the socket without the vault files. In that case its daemon identifies the vault. */
-async function connectionLayout(env: Env): Promise<Layout> {
-  const layout = findLayout(env)
-  if (layout && (isSet(env['TYPEVAULT_STATE_DIR']) || isSet(env['TYPEVAULT_RUN_DIR']))) {
-    const serving = await servingVault(layout.agentSocket)
-    if (serving !== undefined && serving !== layout.name)
-      throw new TypeVaultError('conflict', 'the mounted socket serves a different vault')
-    if (serving === layout.name && !existsSync(layout.container)) return layout
+export async function connectionLayout(env: Env, purpose: 'access' | 'status' = 'access'): Promise<Layout> {
+  const mountedStatus = purpose === 'status' && (env['TYPEVAULT_RUN_DIR'] || env['TYPEVAULT_STATE_DIR'])
+  // An explicit endpoint stays selected even when shutdown removes the socket used for project discovery.
+  const layout = findLayout(env) ?? (mountedStatus ? localLayout(LOCAL_VAULT_DIR, env) : undefined)
+  if (layout) {
+    const serving = await verifyMount(layout, env)
+    if (
+      !hasVaultFiles(layout) &&
+      (serving || mountedStatus) &&
+      (purpose !== 'status' || vaultNames(layout.container).length === 0)
+    )
+      return layout
+    return requireLocal(layout)
   }
   return layoutFrom(env)
 }

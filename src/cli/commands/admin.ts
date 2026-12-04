@@ -8,10 +8,11 @@ import { Admin } from '../../core/admin'
 import { adoptCertWrites, type ExpiredPin } from '../../core/adopt'
 import { doctor as runDoctor } from '../../core/doctor'
 import { TypeVaultError } from '../../core/errors'
-import { founderOf, initLayout } from '../../core/init'
+import { founderOf, initLayout, requireUnusedState } from '../../core/init'
 import { globalLayout, type Layout, LOCAL_VAULT_DIR, localLayout } from '../../core/layout'
 import { parseEntryName } from '../../core/naming'
 import { Vault } from '../../core/vault'
+import { verifyMount } from '../../daemon/client'
 import { GrantStore } from '../../daemon/grants'
 import { stopDaemon } from '../../daemon/spawn'
 import { type Env, layoutFrom, openDirect, openPublic, runAdmin, wantsGlobal } from '../context'
@@ -31,6 +32,8 @@ export const init = defineCommand({
 })
 
 export async function initialize(layout: Layout, env: Env, args: Parameters<typeof ensureIdentity>[1]): Promise<void> {
+  requireUnusedState(layout, env)
+  await verifyMount(layout, env)
   const founder = founderOf(await ensureIdentity(env, args))
   await stopStaleDaemon(layout)
   const { owner } = await initLayout(layout, founder)

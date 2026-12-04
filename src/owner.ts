@@ -8,11 +8,12 @@ import { decodeSecretKey, encodeSecretKey } from './core/crypto'
 import { TypeVaultError } from './core/errors'
 import { claimDaemon } from './core/holder'
 import { createIdentity, decodeMemberPublic, encodeMemberPublic, memberPublicOfIdentity } from './core/identity'
-import { initLocalVault } from './core/init'
+import { initLocalVault, requireUnusedState } from './core/init'
 import { localLayout, requireLocal } from './core/layout'
 import { holdLock } from './core/lock'
 import type { MemberKind } from './core/state'
 import { Vault } from './core/vault'
+import { verifyMount } from './daemon/client'
 
 export type { Access, EntrySummary, EntryValue, SetInput } from './access/types'
 export { type ErrorCode, TypeVaultError } from './core/errors'
@@ -88,6 +89,8 @@ export async function initVault(
   const env = envOf(options)
   const layout = localLayout(options.dir, env)
   await migrateVault(layout, env)
+  requireUnusedState(layout, env)
+  await verifyMount(layout, env)
   // Initializing resets the state directory's runtime state: no daemon may be using it, here or on another machine.
   const release = holdLock(layout.daemonLock)
   if (release === undefined) {

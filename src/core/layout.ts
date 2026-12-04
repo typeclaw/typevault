@@ -229,8 +229,11 @@ export function findLocalVault(from: string, env: Env = process.env): string | u
   for (let dir = from; ; dir = dirname(dir)) {
     const candidate = join(dir, LOCAL_VAULT_DIR)
     if (
-      (existsSync(join(candidate, 'vaults')) || existsSync(join(candidate, 'owner.json'))) &&
-      canonical(candidate) !== global
+      existsSync(candidate) &&
+      canonical(candidate) !== global &&
+      (existsSync(join(candidate, 'vaults')) ||
+        existsSync(join(candidate, 'owner.json')) ||
+        existsSync(localLayout(candidate, env).agentSocket))
     )
       return candidate
     if (dirname(dir) === dir) return undefined

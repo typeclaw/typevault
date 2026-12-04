@@ -9,7 +9,7 @@ import { LOCAL_VAULT_DIR, localLayout, requireLocal } from '../../core/layout'
 import { callDaemon, isDaemonAlive } from '../../daemon/client'
 import { startDaemon } from '../../daemon/daemon'
 import { ensureDaemon, INTERNAL_WORKER, restartDaemon, stopDaemon } from '../../daemon/spawn'
-import { DEFAULT_SESSION_MS, findLayout, layoutFrom, wantsGlobal } from '../context'
+import { connectionLayout, DEFAULT_SESSION_MS, findLayout, layoutFrom, wantsGlobal } from '../context'
 import { migrateVault } from '../migrate-vault'
 import { note, print, readStdin } from '../output'
 import { requireCurrentProjectVersion, requireProjectVersion } from '../project-version'
@@ -121,7 +121,7 @@ export const daemon = defineCommand({
     status: defineCommand({
       meta: { name: 'status' },
       async run() {
-        const layout = layoutFrom(process.env)
+        const layout = await connectionLayout(process.env, 'status')
         if (!(await isDaemonAlive(layout.agentSocket))) return print('not running')
         const socket = layout.adminSocket(process.env['TYPEVAULT_CEILING'] ?? 'default')
         print(JSON.stringify(await callDaemon(socket, '/v1/status', {}, z.json()), null, 2))
