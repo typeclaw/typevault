@@ -121,7 +121,13 @@ Each device has one identity, `~/.config/typevault/identity.json` (0600), used i
 holds their Secret Key and their member key sealed by password and Secret Key; `init` and `join` also commit that
 sealed copy to `members/<name>.key`, so on a new device `typevault identity restore <name>` needs only the Secret Key
 and the password. Keep the Secret Key somewhere safe: `typevault identity export --to 1password --vault Backup`. A
-machine's identity holds its key directly, or the key comes from `TYPEVAULT_KEY`.
+machine identity created by this release holds its key wrapped by a key in the device's OS key store (Keychain, Credential Manager or Secret
+Service), which unlocks it with no prompt, so a copied `identity.json` alone opens nothing. Where the device has no key
+store (or on Windows with Bun older than 1.4.3, which would let the credential roam) the key is kept in the file
+itself, and `typevault doctor` says `machine key: unprotected file`. A machine identity created by an earlier release
+keeps its key in the file too: it is not wrapped on upgrade, so it stays unprotected and `doctor` says so as well. The
+key can also come from `TYPEVAULT_KEY`. Wrapping protects against a copy of `identity.json`, not against another program running as the same user: on macOS the
+Keychain item opens without a prompt for any program while the user's Keychain is unlocked.
 
 `unlock` starts a daemon that holds your key until its duration runs out (8h by default, 30d at most) or `typevault lock`. The vault counts
 as unlocked only while that session is running: a daemon without one (a machine member's, or one left from an older
