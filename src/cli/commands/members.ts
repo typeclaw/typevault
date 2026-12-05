@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { defineCommand } from 'citty'
 
 import { parseTtl } from '../../access/scope'
-import { publicKeyOf } from '../../core/crypto'
+import { encodeSecretKey, publicKeyOf } from '../../core/crypto'
 import { TypeVaultError } from '../../core/errors'
 import { atomicWrite } from '../../core/fsx'
 import {
@@ -15,10 +15,12 @@ import {
   type Identity,
   memberPublicOfIdentity,
   openMemberKey,
+  protectMachineKey,
   readIdentity,
   sealedCopyPath,
   sealMemberKey,
   sealMemberKeyForTouchId,
+  unlockIdentity,
   writeIdentity,
 } from '../../core/identity'
 import { globalVaultDir, vaultIdOf } from '../../core/layout'
@@ -33,7 +35,10 @@ import { newPassword, passwords } from '../password'
 
 export const identityArgs = {
   name: { type: 'string', description: 'Your member name, the first time (default: your OS user name)' },
-  machine: { type: 'boolean', description: 'A machine identity (CI, an agent host): no password, key kept here' },
+  machine: {
+    type: 'boolean',
+    description: 'A machine identity (CI, an agent host): no password, key kept on this device',
+  },
 } as const
 
 type IdentityArgs = {
@@ -53,13 +58,16 @@ export async function ensureIdentity(env: Env, args: IdentityArgs): Promise<Iden
   const kind = args.machine === true ? 'machine' : 'human'
   const name = args.name ?? defaultName()
   const password = kind === 'human' ? await newPassword(passwords()) : undefined
-  const { identity } = await createIdentity(name, kind, password)
+  const identity = await protectMachineKey((await createIdentity(name, kind, password)).identity)
   writeIdentity(env, identity)
   if (identity.kind === 'human') {
     note(`created identity "${name}". Your Secret Key:\n\n  ${identity.secretKey}\n`)
     note('Save it with your password (a password manager, or on paper): on a new device both are needed to')
     note('get back in (`typevault identity restore`). It stays on this device; never commit it.')
-  } else note(`created machine identity "${name}"`)
+  } else {
+    note(`created machine identity "${name}"`)
+    if ('key' in identity) note('no OS key store here: its key is kept unprotected in identity.json')
+  }
   return identity
 }
 
@@ -217,7 +225,7 @@ export const identity = defineCommand({
         if (current === undefined) throw new TypeVaultError('not_found', 'no identity yet (run typevault init or join)')
         const item = {
           title: args.title ?? identityTitle(current.name),
-          credential: current.kind === 'human' ? current.secretKey : current.key,
+          credential: current.kind === 'human' ? current.secretKey : encodeSecretKey(await unlockIdentity(current)),
           details: {
             name: current.name,
             kind: current.kind,

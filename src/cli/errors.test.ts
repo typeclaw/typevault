@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 
 import { localLayout } from '../core/layout'
+import { BUN_WITHOUT_KEY_STORE } from './no-key-store.harness'
 
 const SHORT_TMP = process.platform === 'win32' ? join(parse(tmpdir()).root, 'tmp') : '/tmp'
 const CLI = join(import.meta.dir, 'index.ts')
@@ -15,7 +16,7 @@ let project: string
 let env: Record<string, string>
 
 async function cli(args: readonly string[]) {
-  const proc = Bun.spawn([process.execPath, CLI, ...args], {
+  const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...args], {
     cwd: project,
     env,
     stdin: 'ignore',
@@ -61,6 +62,19 @@ it('reports corrupt runtime grants to doctor', async () => {
 
   expect(result.code).toBe(1)
   expect(result.stderr).toContain(layout.grantsFile)
+})
+
+it('says when a machine key is kept unprotected, at init and in doctor', async () => {
+  // given a device with no OS key store (a test run never uses one)
+  const init = await cli(['init', '--machine'])
+
+  // when doctor runs
+  const result = await cli(['doctor'])
+
+  // then both say the key sits unprotected in identity.json
+  expect(init.stderr).toContain('kept unprotected in identity.json')
+  expect(result.code).toBe(0)
+  expect(result.stdout).toContain('machine key: unprotected file\n')
 })
 
 it('reports filesystem initialization failure in one line', async () => {

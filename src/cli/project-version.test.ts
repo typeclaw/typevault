@@ -7,6 +7,7 @@ import { encodeSecretKey, generateSecretKey } from '../core/crypto'
 import { createIdentity } from '../core/identity'
 import { founderOf, initGlobalVault, initLocalVault } from '../core/init'
 import { PACKAGE_VERSION } from '../core/version'
+import { BUN_WITHOUT_KEY_STORE } from './no-key-store.harness'
 import { requireProjectVersion } from './project-version'
 
 const CLI = join(import.meta.dir, 'index.ts')
@@ -39,7 +40,7 @@ function installVersion(root: string, version: string): void {
 }
 
 async function cli(args: readonly string[], cwd = nested) {
-  const proc = Bun.spawn([process.execPath, CLI, ...args], {
+  const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...args], {
     cwd,
     env: {
       HOME: base,

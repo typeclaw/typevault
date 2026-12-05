@@ -9,6 +9,7 @@ import { founderOf, initGlobalVault } from '../../core/init'
 import { globalLayout } from '../../core/layout'
 import { parseEntryName } from '../../core/naming'
 import { Vault } from '../../core/vault'
+import { BUN_WITHOUT_KEY_STORE } from '../no-key-store.harness'
 import { base, CLI, cli, envIn, owner, PASSWORD, succeeds } from './admin.harness'
 
 it('keeps a human-owned vault locked until its owner unlocks it, and locks it again', async () => {
@@ -224,14 +225,17 @@ it.each(['ops', 'default'])(
     const memberEnv = { ...ownerEnv, XDG_CONFIG_HOME: join(base, 'new-member') }
     const command = succeeds(await cli(['--vault', name, 'join', '--machine', '--name', 'ci'], memberEnv)).stdout.trim()
     expect(command).toContain(` typevault -g --vault ${name} member add ci `)
-    const handoff = command.replace(' typevault ', ' "$TV_BUN" "$TV_CLI" ').replace('<tiers>', 'team')
+    const handoff = command
+      .replace(' typevault ', ' "$TV_BUN" --preload "$TV_PRELOAD" "$TV_CLI" ')
+      .replace('<tiers>', 'team')
     await Bun.$`${process.execPath} exec ${handoff}`
       .cwd(base)
       .env({
         HOME: base,
         XDG_CONFIG_HOME: ownerEnv.XDG_CONFIG_HOME,
         TYPEVAULT_VAULT: other,
-        TV_BUN: process.execPath,
+        TV_BUN: BUN_WITHOUT_KEY_STORE[0],
+        TV_PRELOAD: BUN_WITHOUT_KEY_STORE[2],
         TV_CLI: CLI,
       })
       .quiet()

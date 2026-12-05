@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { seal } from '../core/crypto'
 import { utf8 } from '../core/encoding'
 import { callDaemon } from '../daemon/client'
+import { BUN_WITHOUT_KEY_STORE } from './no-key-store.harness'
 import {
   actor,
   CLI,
@@ -199,7 +200,7 @@ it(
 async function ephemeralRequest(agent: Record<string, string>, value: string) {
   const printKey = 'console.log("key=" + process.env.MAIL_KEY)'
   const args = ['request', 'resend', '--ephemeral', '--env', 'MAIL_KEY', '--reason', 'send mail']
-  const proc = Bun.spawn([process.execPath, CLI, ...args, '--', process.execPath, '-e', printKey], {
+  const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...args, '--', process.execPath, '-e', printKey], {
     cwd: project,
     env: agent,
     stdout: 'pipe',
@@ -312,7 +313,7 @@ it.skipIf(process.platform === 'win32')(
       `true ${marker}`,
     ]
     const outer = ['request', 'resend', '--ephemeral', '--env', 'MAIL_KEY', '--reason', 'send mail', '--']
-    const proc = Bun.spawn([process.execPath, CLI, ...outer, process.execPath, CLI, ...inner], {
+    const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...outer, ...BUN_WITHOUT_KEY_STORE, CLI, ...inner], {
       cwd: project,
       env: agent,
       stdout: 'pipe',
@@ -374,7 +375,7 @@ it(
     const opened = await openThroughDaemon(grant, '/v1/request/ephemeral', { name: 'resend' })
     const printKey = 'console.log("key=" + process.env.MAIL_KEY)'
     const take = ['request', 'resend', '--id', opened.id, '--ephemeral', '--env', 'MAIL_KEY', '--']
-    const proc = Bun.spawn([process.execPath, CLI, ...take, process.execPath, '-e', printKey], {
+    const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...take, process.execPath, '-e', printKey], {
       cwd: project,
       env: agent,
       stdout: 'pipe',

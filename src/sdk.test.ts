@@ -7,8 +7,9 @@ import { createClient, parseEntryName } from 'typevault'
 import { createAdmin } from 'typevault/admin'
 import { createRedactor } from 'typevault/redact'
 
+import { BUN_WITHOUT_KEY_STORE } from './cli/no-key-store.harness'
 import { Admin } from './core/admin'
-import type { SecretKey } from './core/crypto'
+import { encodeSecretKey, type SecretKey } from './core/crypto'
 import { signerOf } from './core/entries'
 import { createIdentity, writeIdentity } from './core/identity'
 import { founderOf, initGlobalVault } from './core/init'
@@ -86,7 +87,7 @@ describe('sdk', () => {
     const offline = await createClient({ env })
     expect((await offline.get(n('openai'))).fields).toMatchObject({ key: { value: 'sk-test-openai' } })
     await expect(offline.remove(n('openai'))).rejects.toMatchObject({ code: 'unavailable' })
-    const cli = await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} ls --json`
+    const cli = await Bun.$`${BUN_WITHOUT_KEY_STORE} ${join(import.meta.dir, 'cli', 'index.ts')} ls --json`
       .cwd(root)
       .env(env)
       .quiet()
@@ -111,7 +112,7 @@ describe('sdk', () => {
     try {
       const access = await createClient({ dir: container, env })
       expect((await access.get(n('openai'))).fields).toMatchObject({ key: { value: 'sk-test-openai' } })
-      const got = await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} get openai --reveal`
+      const got = await Bun.$`${BUN_WITHOUT_KEY_STORE} ${join(import.meta.dir, 'cli', 'index.ts')} get openai --reveal`
         .cwd(project)
         .env(env)
         .quiet()
@@ -135,7 +136,7 @@ describe('sdk', () => {
     daemon = await startDaemon({ layout: globalLayout(serverEnv), env: serverEnv, keys: [owner] })
     const { TYPEVAULT_DIR: _, ...projectEnv } = env
     const statusCommand = (clientEnv: Env = env) =>
-      Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} daemon status`
+      Bun.$`${BUN_WITHOUT_KEY_STORE} ${join(import.meta.dir, 'cli', 'index.ts')} daemon status`
         .cwd(join(root, 'project'))
         .env(clientEnv)
         .quiet()
@@ -145,7 +146,7 @@ describe('sdk', () => {
     expect((await (await createClient({ env, grant: token })).list()).map((e): string => e.name)).toEqual(['openai'])
     const localMount = { ...projectEnv, TYPEVAULT_RUN_DIR: mounted.sockets }
     expect((await statusCommand(localMount).json()).tiers).toContain('member')
-    const got = await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} ls --json`
+    const got = await Bun.$`${BUN_WITHOUT_KEY_STORE} ${join(import.meta.dir, 'cli', 'index.ts')} ls --json`
       .cwd(join(root, 'project'))
       .env({ ...projectEnv, TYPEVAULT_GRANT: token })
       .quiet()
@@ -164,7 +165,7 @@ describe('sdk', () => {
     'rejects an unknown status vault in an initialized container (%j)',
     async (overrides) => {
       const result =
-        await Bun.$`${process.execPath} ${join(import.meta.dir, 'cli', 'index.ts')} --vault typo daemon status`
+        await Bun.$`${BUN_WITHOUT_KEY_STORE} ${join(import.meta.dir, 'cli', 'index.ts')} --vault typo daemon status`
           .cwd(root)
           .env({
             ...envIn(root),
@@ -216,7 +217,7 @@ describe('sdk', () => {
     // given a global vault whose private state lives under a HOME that is not the account's
     const home = mkdtempSync(join(SHORT_TMP, 'tvh-'))
     const env = { HOME: home }
-    const { identity } = await createIdentity('owner', 'machine')
+    const { identity, key: member } = await createIdentity('owner', 'machine')
     if (identity.kind !== 'machine') throw new Error('not a machine identity')
     const { owner: key } = await initGlobalVault(founderOf(identity), env)
     await new Admin(await Vault.open(globalLayout(env), [key], {})).addTier('member')
@@ -224,7 +225,7 @@ describe('sdk', () => {
     await Bun.write(
       script,
       `import { createAdmin } from ${JSON.stringify(join(import.meta.dir, 'admin.ts'))}
-const admin = createAdmin({ dir: ${JSON.stringify(join(home, '.typevault'))}, env: { TYPEVAULT_KEY: ${JSON.stringify(identity.key)} } })
+const admin = createAdmin({ dir: ${JSON.stringify(join(home, '.typevault'))}, env: { TYPEVAULT_KEY: ${JSON.stringify(encodeSecretKey(member))} } })
 console.log(JSON.stringify(await admin.list()))`,
     )
 

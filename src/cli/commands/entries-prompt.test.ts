@@ -1,5 +1,6 @@
 import { expect, it } from 'bun:test'
 
+import { BUN_WITHOUT_KEY_STORE } from '../no-key-store.harness'
 import { CLI, cli, env, project } from './entries.harness'
 
 // Runs `set` on a terminal and types `typed` once the hidden prompt appears.
@@ -7,7 +8,7 @@ async function setViaPrompt(args: readonly string[], typed: string): Promise<{ c
   const decoder = new TextDecoder()
   let output = ''
   let sent = false
-  const proc = Bun.spawn([process.execPath, CLI, 'set', ...args], {
+  const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, 'set', ...args], {
     cwd: project,
     env,
     terminal: {

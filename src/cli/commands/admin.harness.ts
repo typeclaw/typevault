@@ -6,6 +6,7 @@ import { join, parse } from 'node:path'
 import type { Subprocess } from 'bun'
 
 import { type Layout } from '../../core/layout'
+import { BUN_WITHOUT_KEY_STORE } from '../no-key-store.harness'
 
 export const envIn = (dir: string) => ({ TYPEVAULT_DIR: join(dir, 'vault'), XDG_CONFIG_HOME: dir })
 
@@ -34,7 +35,7 @@ export async function cli(
   entry = CLI,
   cwd = project,
 ): Promise<Run> {
-  const proc = Bun.spawn([process.execPath, entry, ...args], {
+  const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, entry, ...args], {
     cwd,
     env,
     stdin: new TextEncoder().encode(stdin),

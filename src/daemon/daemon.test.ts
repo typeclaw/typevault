@@ -19,7 +19,7 @@ import { ScopedVault } from '../access/scoped'
 import { readAudit } from '../audit/log'
 import { ownerChange } from '../cli/owner-change'
 import { Admin } from '../core/admin'
-import { decodeSecretKey, randomToken, seal, type SecretKey, sign } from '../core/crypto'
+import { randomToken, seal, type SecretKey, sign } from '../core/crypto'
 import { utf8 } from '../core/encoding'
 import { signerOf } from '../core/entries'
 import { createIdentity, memberPublicOfIdentity } from '../core/identity'
@@ -825,14 +825,13 @@ describe('unlocked session', () => {
 
     // An owner member's session, as `typevault unlock` starts it: the daemon holds the member key, not the owner key.
     async function ownerSession(): Promise<{ session: LiveAccess; key: SecretKey }> {
-      const { identity } = await createIdentity('bob', 'machine')
+      const { identity, key } = await createIdentity('bob', 'machine')
       if (identity.kind !== 'machine') throw new Error('expected a machine identity')
       await new Admin(await Vault.open(layout, [owner], {})).addMember('bob', {
         ...memberPublicOfIdentity(identity),
         owner: true,
         tiers: [],
       })
-      const key = decodeSecretKey(identity.key)
       await daemon.stop()
       daemon = await startDaemon({ layout, env, keys: [key], session: { ttlMs: 3_600_000 } })
       return { session: new LiveAccess(layout.agentSocket, readFileSync(layout.sessionFile, 'utf8')), key }
@@ -1085,14 +1084,13 @@ describe('unlocked session', () => {
 
     it('report the outcome of a shared session whose source ended while its change was running', async () => {
       // given a session shared from another worktree's, with a change held back by a reader
-      const { identity } = await createIdentity('carol', 'machine')
+      const { identity, key } = await createIdentity('carol', 'machine')
       if (identity.kind !== 'machine') throw new Error('expected a machine identity')
       await new Admin(await Vault.open(layout, [owner], {})).addMember('carol', {
         ...memberPublicOfIdentity(identity),
         owner: true,
         tiers: [],
       })
-      const key = decodeSecretKey(identity.key)
       const sourceLock = join(base, 'source.lock')
       const releaseSource = holdLock(sourceLock)
       if (releaseSource === undefined) throw new Error('the source lock was taken')
