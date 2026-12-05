@@ -1,6 +1,6 @@
 import { expect, it, mock } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, renameSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -39,6 +39,25 @@ it('creates, selects, lists and removes a named vault without changing default',
     if (existsSync(ops.ownerFile)) await cli(['lock'], named)
   }
 })
+
+it.skipIf(process.platform === 'win32')(
+  'creates the global root owner-only under a loose umask, and keeps an existing one as it is',
+  async () => {
+    const root = join(base, 'owner-only-global')
+    const checkout = join(base, 'shared-checkout')
+    mkdirSync(checkout)
+    chmodSync(checkout, 0o755)
+    const previous = process.umask(0o022)
+    try {
+      succeeds(await cli(['-g', 'vault', 'add', 'ops'], { ...owner, TYPEVAULT_DIR: root }))
+      succeeds(await cli(['-g', 'vault', 'add', 'ops'], { ...owner, TYPEVAULT_DIR: checkout }))
+    } finally {
+      process.umask(previous)
+    }
+    expect(statSync(root).mode & 0o777).toBe(0o700)
+    expect(statSync(checkout).mode & 0o777).toBe(0o755)
+  },
+)
 
 it('uses the selected vault mounts only for its row', async () => {
   const ops = { ...owner, TYPEVAULT_STATE_DIR: join(base, 'ops-state'), TYPEVAULT_RUN_DIR: join(base, 'ops-run') }

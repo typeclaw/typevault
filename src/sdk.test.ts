@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { chmodSync, cpSync, existsSync, mkdtempSync, realpathSync, rmSync, mkdirSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdtempSync, realpathSync, rmSync, mkdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 
@@ -118,6 +118,7 @@ describe('sdk', () => {
         .quiet()
         .text()
       expect(got.trim()).toBe('sk-test-openai')
+      if (process.platform !== 'win32') expect(statSync(container).mode & 0o777).toBe(0o555)
       expect(existsSync(join(container, 'owner.json'))).toBe(true)
       expect(existsSync(env.XDG_CONFIG_HOME)).toBe(false)
     } finally {

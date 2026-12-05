@@ -14,7 +14,7 @@ import {
 } from './crypto'
 import { fromBase64, fromBase64Url, fromUtf8, toBase64, toBase64Url, utf8 } from './encoding'
 import { TypeVaultError } from './errors'
-import { assertNoSymlinks, atomicWrite, ensureDir } from './fsx'
+import { assertNoSymlinks, atomicWrite, ensureDir, ownerOnly } from './fsx'
 import { readJsonFile } from './json-file'
 import { loadSecret, storeSecret } from './key-store'
 import { configDir, type Layout } from './layout'
@@ -81,6 +81,7 @@ const PUBLIC_PREFIX = 'tvp1:'
 export const identityPath = (env: Env): string => join(configDir(env), 'identity.json')
 
 export function readIdentity(env: Env): Identity | undefined {
+  ownerOnly(configDir(env))
   const path = identityPath(env)
   return existsSync(path) ? readJsonFile(path, IdentitySchema) : undefined
 }

@@ -73,6 +73,8 @@ async function writeVault(layout: Layout, founder: Founder): Promise<SecretKey> 
   const ownerKey = await generateSecretKey({ kind: 'owner' })
   const owner: PublicKey = await publicKeyOf(ownerKey)
   const { kind, recipient, signPublic } = founder.member
+  // A project's .typevault keeps the checkout's modes; the global root in a home directory is the owner's alone.
+  if (layout.scope === 'global') ensureDir(layout.container, 0o700)
   for (const dir of [layout.audit, layout.run]) ensureDir(dir, 0o700)
   ensureDir(layout.entries)
   atomicWrite(layout.tiersFile, tiersDoc({}, ownerKey, 1))

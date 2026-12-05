@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { sha256Hex } from './crypto'
 import { utf8 } from './encoding'
 import { TypeVaultError } from './errors'
-import { assertNoSymlinks } from './fsx'
+import { assertNoSymlinks, ownerOnly } from './fsx'
 import { readJsonFile } from './json-file'
 import { auditChainOf, readOwnerFile, type Owner } from './owner-trust'
 
@@ -90,7 +90,12 @@ function home(env: Env): string {
 }
 
 /** The global vault: laid out like a project vault, its private state kept the same way. */
-export const globalLayout = (env: Env = process.env): Layout => namedLayout('global', globalVaultDir(env), env)
+export function globalLayout(env: Env = process.env): Layout {
+  const layout = namedLayout('global', globalVaultDir(env), env)
+  // Only the home directory's own store: `TYPEVAULT_DIR` may name a project checkout opened as the global vault.
+  if (!env['TYPEVAULT_DIR']) ownerOnly(layout.container)
+  return layout
+}
 
 /** A project vault at `dir`. */
 export const localLayout = (dir: string, env: Env = process.env): Layout => namedLayout('local', dir, env)
@@ -151,6 +156,7 @@ export function gitUrl(url: string, env: Env): string {
 
 export function mirrorLayout(layout: Layout, url: string, env: Env): Layout {
   gitUrl(url, env)
+  ownerOnly(configDir(env))
   const dir = join(configDir(env), 'remotes', sha256Hex(utf8(url)))
   return Object.assign(vaultLayout(layout.scope, dir, env, layout.name, layout.container), {
     lockFile: dir + '.snapshot.lock',
