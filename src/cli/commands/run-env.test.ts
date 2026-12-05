@@ -15,6 +15,7 @@ import { parseEntryName } from '../../core/naming'
 import { generatePasskeyKey } from '../../core/passkey.harness'
 import type { EntryPayload } from '../../core/payload'
 import { Vault } from '../../core/vault'
+import { BUN_WITHOUT_KEY_STORE } from '../no-key-store.harness'
 
 const CLI = join(import.meta.dir, '..', 'index.ts')
 // Each test sets up a vault and starts real CLI processes, which a parallel run on a busy machine can stretch past the
@@ -65,7 +66,7 @@ it.each([
   writeFileSync(join(vault.layout.entries, `${envelope.id}.json`), JSON.stringify(envelope))
   const grant = await issueSealedGrant(vault, { tiers: ['trusted'], only: [], ttlMs: 60_000, label: 'test' })
   const cli = async (args: readonly string[]) => {
-    const child = Bun.spawn([process.execPath, CLI, ...args], {
+    const child = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...args], {
       cwd: root,
       env: { ...env, TYPEVAULT_GRANT: grant },
       stdin: 'ignore',
@@ -118,7 +119,7 @@ it("leaves a passkey out of the child's automatic variables, and hands it over w
   const run = async (extra: Record<string, string>) => {
     const child = Bun.spawn(
       [
-        process.execPath,
+        ...BUN_WITHOUT_KEY_STORE,
         CLI,
         'run',
         '--only',

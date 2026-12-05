@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 
+import { BUN_WITHOUT_KEY_STORE } from './no-key-store.harness'
+
 // Unix socket paths are limited to ~104 bytes (108 on Windows), too short under the default temp dir on macOS and
 // Windows CI runners.
 export const SHORT_TMP = process.platform === 'win32' ? join(parse(tmpdir()).root, 'tmp') : '/tmp'
@@ -37,7 +39,7 @@ export async function run(command: readonly string[], cwd: string, stdin = ''): 
 }
 
 export const cli = (args: readonly string[], cwd: string, stdin = ''): Promise<Run> =>
-  run([process.execPath, CLI, ...args], cwd, stdin)
+  run([...BUN_WITHOUT_KEY_STORE, CLI, ...args], cwd, stdin)
 
 export const git = (args: readonly string[], cwd: string): Promise<Run> =>
   run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], cwd)

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 
 import { TypeVaultError } from '../../core/errors'
+import { BUN_WITHOUT_KEY_STORE } from '../no-key-store.harness'
 import { takeEphemeral, waitForRequest } from './run'
 
 const SHORT_TMP = process.platform === 'win32' ? join(parse(tmpdir()).root, 'tmp') : '/tmp'
@@ -21,7 +22,7 @@ let project: string
 let env: Record<string, string>
 
 async function cli(args: readonly string[], stdin = '') {
-  const proc = Bun.spawn([process.execPath, CLI, ...args], {
+  const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...args], {
     cwd: project,
     env,
     stdin: new TextEncoder().encode(stdin),
@@ -101,7 +102,7 @@ async function signalRun(signal: NodeJS.Signals, terminal = false): Promise<void
     output += decoder.decode(chunk, { stream: true })
     events.emit('output')
   }
-  const args = [process.execPath, CLI, 'run', '--only', 'svc', '--', process.execPath, '-e', script]
+  const args = [...BUN_WITHOUT_KEY_STORE, CLI, 'run', '--only', 'svc', '--', process.execPath, '-e', script]
   const proc = terminal
     ? Bun.spawn(args, {
         cwd: project,
@@ -186,13 +187,16 @@ const WORKER_LEADER = `
 
 /** Runs `script`, which prints READY(pids) once its handlers are in place, then loses the caller as `how` says. */
 async function loseCaller(script: string, how: 'signal' | 'closed-output') {
-  const proc = Bun.spawn([process.execPath, CLI, 'run', '--only', 'svc', '--', process.execPath, '-e', script], {
-    cwd: project,
-    env,
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-  })
+  const proc = Bun.spawn(
+    [...BUN_WITHOUT_KEY_STORE, CLI, 'run', '--only', 'svc', '--', process.execPath, '-e', script],
+    {
+      cwd: project,
+      env,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    },
+  )
   const stderr = new Response(proc.stderr).text()
   const reader = proc.stdout.getReader()
   const decoder = new TextDecoder()

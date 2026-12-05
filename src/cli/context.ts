@@ -97,7 +97,7 @@ export function layoutFrom(env: Env, cwd: string = process.cwd()): Layout {
 export async function openDirect(env: Env, purpose = UNLOCK): Promise<Vault> {
   const layout = layoutFrom(env)
   await beforeWrite(layout, env)
-  const machine = machineKeys(env)
+  const machine = await machineKeys(env)
   const identity = readIdentity(env)
   if (machine.length === 0 && identity === undefined) {
     throw new TypeVaultError('denied', 'no grant and no identity here (set TYPEVAULT_GRANT, or run typevault join)')
@@ -236,7 +236,7 @@ export const openPublic = async (env: Env): Promise<Vault> => {
  * are there with the key that unlock used, or else asking for it once the session's owner window has closed.
  */
 export async function runAdmin(env: Env, request: AdminOp): Promise<AdminResult> {
-  const direct = machineKeys(env).length > 0 || isSet(env['TYPEVAULT_GRANT'])
+  const direct = (await machineKeys(env)).length > 0 || isSet(env['TYPEVAULT_GRANT'])
   const result = direct
     ? await runAdminOp(await openDirect(env, OWNER_CHANGE), request)
     : await sessionAdmin(env, request)
@@ -283,7 +283,7 @@ export type ResolvedAccess =
 export async function resolveAccess(env: Env): Promise<ResolvedAccess> {
   const grant = env['TYPEVAULT_GRANT']?.trim()
   if (grant === undefined || grant === '') {
-    const machine = machineKeys(env)
+    const machine = await machineKeys(env)
     if (machine.length === 0) return { kind: 'live', access: (await sessionAccess(env)).access }
     const tier = env['TYPEVAULT_TIER']
     const vault = await Vault.open(layoutFrom(env), machine, env)

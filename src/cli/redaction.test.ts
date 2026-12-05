@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 
+import { BUN_WITHOUT_KEY_STORE } from './no-key-store.harness'
+
 const SHORT_TMP = process.platform === 'win32' ? join(parse(tmpdir()).root, 'tmp') : '/tmp'
 mkdirSync(SHORT_TMP, { recursive: true })
 const CLI = join(import.meta.dir, 'index.ts')
@@ -14,7 +16,7 @@ let project: string
 let env: Record<string, string>
 
 async function cli(args: readonly string[], input = '') {
-  const proc = Bun.spawn([process.execPath, CLI, ...args], {
+  const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...args], {
     cwd: project,
     env,
     stdin: Buffer.from(input),
@@ -53,7 +55,7 @@ afterEach(async () => {
 it('shows a prompt before the child receives input and preserves its exit status', async () => {
   const proc = Bun.spawn(
     [
-      process.execPath,
+      ...BUN_WITHOUT_KEY_STORE,
       CLI,
       'run',
       '--',
@@ -86,7 +88,7 @@ it.each(['run', 'redact'])(
       command === 'run'
         ? ['run', '--', process.execPath, '-e', 'for (;;) await Bun.write(Bun.stdout, "output\\n".repeat(8192))']
         : ['redact']
-    const proc = Bun.spawn([process.execPath, CLI, ...args], {
+    const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...args], {
       cwd: project,
       env,
       stdin: command === 'redact' ? Buffer.alloc(2 * 1024 * 1024, 120) : 'ignore',

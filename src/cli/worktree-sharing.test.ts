@@ -8,6 +8,7 @@ import { encodeSecretKey } from '../core/crypto'
 import { readIdentity, unlockIdentity } from '../core/identity'
 import { localLayout } from '../core/layout'
 import { callDaemon } from '../daemon/client'
+import { BUN_WITHOUT_KEY_STORE } from './no-key-store.harness'
 import {
   addWorktree,
   base,
@@ -87,7 +88,7 @@ it('ends a shared session when the session it came from dies without cleanup', a
   const key = encodeSecretKey(await unlockIdentity(identity, PASSWORD))
   const vault = join(main, '.typevault')
   const source = Bun.spawn(
-    [process.execPath, CLI, 'daemon', 'run', '--project-dir', vault, '--key-stdin', '--ttl', '10m'],
+    [...BUN_WITHOUT_KEY_STORE, CLI, 'daemon', 'run', '--project-dir', vault, '--key-stdin', '--ttl', '10m'],
     {
       cwd: base,
       env: owner,

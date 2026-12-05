@@ -86,7 +86,7 @@ export const daemon = defineCommand({
         const running = await startDaemon({
           layout: requireLocal(layout),
           env,
-          keys: fromStdin ? [decodeSecretKey(await readStdin())] : machineKeys(env),
+          keys: fromStdin ? [decodeSecretKey(await readStdin())] : await machineKeys(env),
           prompt: {
             ...(promptPort === undefined ? {} : { port: promptPort }),
             ...(publicUrl === undefined ? {} : { publicUrl }),

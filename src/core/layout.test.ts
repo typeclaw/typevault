@@ -79,7 +79,7 @@ it('rejects a project vault whose owner was replaced, even with a key from the e
   const layout = localLayout(project.container, keyEnv)
 
   // then opening it is refused instead of trusting the new owner
-  await expect(Vault.open(layout, machineKeys(keyEnv), keyEnv)).rejects.toMatchObject({ code: 'tampered' })
+  await expect(Vault.open(layout, await machineKeys(keyEnv), keyEnv)).rejects.toMatchObject({ code: 'tampered' })
 })
 
 describe('two clones of one project vault', () => {

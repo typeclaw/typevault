@@ -1,12 +1,12 @@
 import { decodeSecretKey, type SecretKey } from '../core/crypto'
 import { TypeVaultError } from '../core/errors'
-import { readIdentity } from '../core/identity'
+import { readIdentity, unlockIdentity } from '../core/identity'
 
 /**
  * The member keys this process holds without anyone typing a password: `TYPEVAULT_KEY`, else a machine identity.
  * A human identity yields nothing here; it is unlocked once with `typevault unlock`.
  */
-export function machineKeys(env: Readonly<Record<string, string | undefined>>): readonly SecretKey[] {
+export async function machineKeys(env: Readonly<Record<string, string | undefined>>): Promise<readonly SecretKey[]> {
   const explicit = env['TYPEVAULT_KEY']
   if (explicit !== undefined && explicit !== '') {
     const key = decodeSecretKey(explicit)
@@ -14,5 +14,5 @@ export function machineKeys(env: Readonly<Record<string, string | undefined>>): 
     return [key]
   }
   const identity = readIdentity(env)
-  return identity?.kind === 'machine' ? [decodeSecretKey(identity.key)] : []
+  return identity?.kind === 'machine' ? [await unlockIdentity(identity)] : []
 }

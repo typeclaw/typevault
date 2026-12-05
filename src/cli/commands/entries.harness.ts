@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { seal } from '../../core/crypto'
+import { BUN_WITHOUT_KEY_STORE } from '../no-key-store.harness'
 
 export const CLI = join(import.meta.dir, '..', 'index.ts')
 // Each test and its setup start several real CLI processes, which a parallel run on a busy machine can stretch past
@@ -18,7 +19,7 @@ export let project: string
 export let env: Record<string, string>
 
 export async function cli(args: readonly string[], stdin?: string) {
-  const proc = Bun.spawn([process.execPath, CLI, ...args], {
+  const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...args], {
     cwd: project,
     env,
     stdin: stdin === undefined ? 'ignore' : new Blob([stdin]),
@@ -58,12 +59,12 @@ export async function setViaPage(
   const spawnEnv = { ...env, PATH: stubs }
   const decoder = new TextDecoder()
   const proc = options.tty
-    ? Bun.spawn([process.execPath, CLI, 'set', ...args], {
+    ? Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, 'set', ...args], {
         cwd: project,
         env: spawnEnv,
         terminal: { cols: 200, rows: 40, data: (_terminal, data) => onOutput(decoder.decode(data)) },
       })
-    : Bun.spawn([process.execPath, CLI, 'set', ...args], {
+    : Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, 'set', ...args], {
         cwd: project,
         env: spawnEnv,
         stdin: 'ignore',

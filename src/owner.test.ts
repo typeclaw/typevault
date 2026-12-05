@@ -20,6 +20,7 @@ import { createMachineIdentity, initVault, type MachineIdentity, openVault } fro
 import { z } from 'zod'
 
 import { anchorAudit, appendAudit, verifyAudit } from './audit/log'
+import { BUN_WITHOUT_KEY_STORE } from './cli/no-key-store.harness'
 import { Admin } from './core/admin'
 import { decodeSecretKey } from './core/crypto'
 import { claimDaemon } from './core/holder'
@@ -233,7 +234,7 @@ describe('daemons', () => {
     await owner.tiers.add('member')
 
     // when the daemon runs from the agent folder with only environment configuration
-    const daemon = Bun.spawn([process.execPath, CLI, 'daemon', 'run'], {
+    const daemon = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, 'daemon', 'run'], {
       cwd: agent,
       env: {
         PATH: process.env['PATH'] ?? '',
@@ -534,7 +535,7 @@ it('keeps the pin and revision marks when CLI or SDK init points default at stop
   const layout = localLayout(dir, env)
   const state = () => [readFileSync(layout.trustFile), readFileSync(layout.revisionsFile)]
   const before = state()
-  const proc = Bun.spawn([process.execPath, CLI, 'init', '--machine', '--name', 'agent'], {
+  const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, 'init', '--machine', '--name', 'agent'], {
     cwd: agent,
     env,
     stdout: 'ignore',

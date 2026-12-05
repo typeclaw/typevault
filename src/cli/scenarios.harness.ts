@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 
+import { BUN_WITHOUT_KEY_STORE } from './no-key-store.harness'
+
 // Unix socket paths are limited to ~104 bytes (108 on Windows), too short under the default temp dir on macOS and
 // Windows CI runners.
 export const SHORT_TMP = process.platform === 'win32' ? join(parse(tmpdir()).root, 'tmp') : '/tmp'
@@ -22,7 +24,7 @@ export let project: string
 export let actors: Actor[]
 
 export async function cli(actor: Actor, args: readonly string[], stdin = ''): Promise<Run> {
-  const proc = Bun.spawn([process.execPath, CLI, ...args], {
+  const proc = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, ...args], {
     cwd: project,
     env: actor,
     stdin: new TextEncoder().encode(stdin),

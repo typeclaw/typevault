@@ -37,7 +37,7 @@ export const INTERNAL_WORKER = 'TYPEVAULT_INTERNAL_WORKER'
 export async function ensureDaemon(layout: Layout, env: Env): Promise<void> {
   const daemon = await checkDaemonUpgrade(layout, env)
   if (daemon.kind === 'current') return
-  requireMachineKey(daemon, env)
+  await requireMachineKey(daemon, env)
   refuseForeignDaemon(layout, env)
   await startBackground(layout, env, [process.execPath, CLI, 'daemon', 'run', ...vaultArgs(layout)])
 }
@@ -54,7 +54,7 @@ export async function restartDaemon(layout: Layout, env: Env): Promise<void> {
       'this daemon holds an unlocked session, which a restart would end: run `typevault lock`, then `typevault unlock`',
     )
   }
-  requireMachineKey(daemon, env)
+  await requireMachineKey(daemon, env)
   if (daemon.kind !== 'upgraded') await stopIfRunning(layout)
   await ensureDaemon(layout, env)
 }
@@ -66,8 +66,8 @@ type DaemonRelease =
 export const lockedAfterUpgrade = (reason: string): TypeVaultError =>
   new TypeVaultError('locked', `${reason}; run \`typevault unlock\``)
 
-function requireMachineKey(daemon: DaemonRelease, env: Env): void {
-  const machine = machineKeys(env).length > 0
+async function requireMachineKey(daemon: DaemonRelease, env: Env): Promise<void> {
+  const machine = (await machineKeys(env)).length > 0
   if (daemon.kind === 'upgraded' && (daemon.hadSession || !machine)) throw lockedAfterUpgrade(daemon.reason)
   if (!machine) throw new TypeVaultError('locked', LOCKED_MESSAGE)
 }
