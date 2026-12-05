@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -8,6 +9,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -404,6 +406,29 @@ describe('claims on a state directory', () => {
 })
 
 describe('provisioning', () => {
+  it.skipIf(process.platform === 'win32')('leaves the user config directory as it is', async () => {
+    // given a loose config directory in the user's config home
+    const config = join(base, 'config', 'typevault')
+    mkdirSync(config, { recursive: true })
+    chmodSync(config, 0o755)
+    const previous = process.env['XDG_CONFIG_HOME']
+    process.env['XDG_CONFIG_HOME'] = join(base, 'config')
+    try {
+      // when the default vault and a named one, each with a mounted state directory, are provisioned and opened
+      const identity = await provision()
+      await openVault({ dir, stateDir, key: identity.key })
+      const ops = { dir, vault: 'ops', stateDir: join(agent, 'ops-state') }
+      await initVault({ ...ops, founder: identity })
+      await openVault({ ...ops, key: identity.key })
+    } finally {
+      if (previous === undefined) delete process.env['XDG_CONFIG_HOME']
+      else process.env['XDG_CONFIG_HOME'] = previous
+    }
+
+    // then the config directory is untouched
+    expect(statSync(config).mode & 0o777).toBe(0o755)
+  })
+
   it('runs end to end without writing to the home directory', async () => {
     // given a process whose home is empty and which has no config home set
     const home = join(base, 'home')

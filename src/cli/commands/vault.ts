@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { defineCommand } from 'citty'
 
 import { TypeVaultError } from '../../core/errors'
-import { atomicWrite } from '../../core/fsx'
+import { atomicWrite, ensureDir } from '../../core/fsx'
 import { claimDaemon } from '../../core/holder'
 import { requireUnusedState } from '../../core/init'
 import {
@@ -50,6 +50,7 @@ export const vault = defineCommand({
         await migrateVault(layout, process.env)
         if (existsSync(layout.vault)) throw new TypeVaultError('conflict', 'vault already exists: ' + args.name)
         requireUnusedState(layout, process.env)
+        if (layout.scope === 'global') ensureDir(layout.container, 0o700)
         mkdirSync(dirname(layout.vault), { recursive: true })
         mkdirSync(layout.vault)
         try {
