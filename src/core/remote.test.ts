@@ -514,6 +514,7 @@ it.each(['slow', 'expired', 'descendant', 'rewritten', 'audit'])(
           throw Error('push not intercepted')
         }),
       ])
+      const held = now()
       if (outcome === 'slow') {
         expect(
           idle.mock.calls.some(
@@ -539,7 +540,8 @@ it.each(['slow', 'expired', 'descendant', 'rewritten', 'audit'])(
         unlockAudit = holdLock(layout.auditLock)
         expect(unlockAudit).toBeDefined()
       }
-      elapsed = outcome === 'expired' ? 21_000 : 12_000
+      // Only the advance counts as publish time, not the harness's own Git work while the reply is held.
+      elapsed = (outcome === 'expired' ? 21_000 : 12_000) - (now() - held)
       release.resolve()
       if (outcome === 'expired' || outcome === 'rewritten') {
         await expect(update).rejects.toThrow('remote push outcome unknown')
