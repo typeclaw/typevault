@@ -5,23 +5,12 @@ import { join } from 'node:path'
 
 import { machineKeys } from '../access/keys'
 import { encodeSecretKey, publicKeyOf } from './crypto'
-import {
-  createIdentity,
-  identityPath,
-  protectMachineKey,
-  readIdentity,
-  unlockIdentity,
-  writeIdentity,
-} from './identity'
+import { toBase64, utf8 } from './encoding'
+import { createIdentity, type Identity, identityPath, readIdentity, unlockIdentity, writeIdentity } from './identity'
 
-// The OS key store, mocked: tests never write to a real Keychain, Credential Manager or Secret Service.
+// The OS key store, mocked: tests never read a real Keychain, Credential Manager or Secret Service.
 const store = new Map<string, string>()
-let storeAvailable = true
 mock.module('./key-store', () => ({
-  storeSecret: (account: string, value: string) => {
-    if (storeAvailable) store.set(account, value)
-    return Promise.resolve(storeAvailable)
-  },
   loadSecret: (account: string) => Promise.resolve(store.get(account)),
 }))
 
@@ -31,55 +20,57 @@ const env = () => ({ XDG_CONFIG_HOME: dir })
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'typevault-identity-'))
   store.clear()
-  storeAvailable = true
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-it('keeps a new machine key only wrapped, and unlocks it with no prompt', async () => {
-  // given a new machine identity on a device with a key store
+// A machine identity as typevault 1.0.0 wrote it: the key sealed by a wrapping key kept in the OS key store.
+async function wrappedBy100(identity: Identity): Promise<Identity> {
+  if (identity.kind !== 'machine' || !('key' in identity)) throw new Error('not a plaintext machine identity')
+  const wrapping = crypto.getRandomValues(new Uint8Array(32))
+  const account = `${identity.name}-account`
+  store.set(account, toBase64(wrapping))
+  const nonce = crypto.getRandomValues(new Uint8Array(12))
+  const sealed = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: nonce, additionalData: new Uint8Array(utf8(identity.recipient)) },
+    await crypto.subtle.importKey('raw', wrapping, 'AES-GCM', false, ['encrypt']),
+    new Uint8Array(utf8(identity.key)),
+  )
+  const { key: _, ...rest } = identity
+  return { ...rest, wrappedKey: { account, nonce: toBase64(nonce), ciphertext: toBase64(new Uint8Array(sealed)) } }
+}
+
+it('keeps a new machine key in identity.json, so the identity opens on any device', async () => {
   const { identity, key } = await createIdentity('ci', 'machine')
+  writeIdentity(env(), identity)
 
-  // when it is protected and written
-  writeIdentity(env(), await protectMachineKey(identity))
+  expect(readFileSync(identityPath(env()), 'utf8')).toContain(encodeSecretKey(key))
+  const saved = readIdentity(env()) ?? expect.unreachable()
+  expect(await publicKeyOf(await unlockIdentity(saved))).toEqual(await publicKeyOf(key))
+})
 
-  // then identity.json holds no plaintext key, and it unlocks to the same key
-  const file = readFileSync(identityPath(env()), 'utf8')
-  expect(file).not.toContain(encodeSecretKey(key))
-  expect(JSON.parse(file)).not.toHaveProperty('key')
+it('still opens a machine identity that typevault 1.0.0 wrapped, with the same key', async () => {
+  // given a sole-owner machine identity written by 1.0.0 on this device
+  const { identity, key } = await createIdentity('ci', 'machine')
+  writeIdentity(env(), await wrappedBy100(identity))
+
+  // when it is read and unlocked, then it parses and yields its original member key
   const saved = readIdentity(env()) ?? expect.unreachable()
   expect(await publicKeyOf(await unlockIdentity(saved))).toEqual(await publicKeyOf(key))
   expect(await Promise.all((await machineKeys(env())).map(publicKeyOf))).toEqual([await publicKeyOf(key)])
 })
 
-it('refuses a copied identity.json whose key store entry is not on this device', async () => {
-  // given a wrapped identity.json copied to a device whose key store lacks its entry
-  writeIdentity(env(), await protectMachineKey((await createIdentity('ci', 'machine')).identity))
+it('refuses a 1.0.0 wrapped identity.json whose key store entry is not on this device', async () => {
+  writeIdentity(env(), await wrappedBy100((await createIdentity('ci', 'machine')).identity))
   store.clear()
 
-  // when it is unlocked, then it is denied rather than crashing
   const copied = readIdentity(env()) ?? expect.unreachable()
   await expect(unlockIdentity(copied)).rejects.toMatchObject({ code: 'denied' })
   await expect(machineKeys(env())).rejects.toMatchObject({ code: 'denied' })
 })
 
 it("refuses a key store entry that doesn't open the wrapped key", async () => {
-  const wrapped = await protectMachineKey((await createIdentity('ci', 'machine')).identity)
+  const wrapped = await wrappedBy100((await createIdentity('ci', 'machine')).identity)
   for (const account of store.keys()) store.set(account, Buffer.alloc(32, 1).toString('base64'))
 
   await expect(unlockIdentity(wrapped)).rejects.toMatchObject({ code: 'denied' })
-})
-
-it('still unlocks a plaintext machine identity', async () => {
-  const { identity, key } = await createIdentity('ci', 'machine')
-  writeIdentity(env(), identity)
-
-  const saved = readIdentity(env()) ?? expect.unreachable()
-  expect(await publicKeyOf(await unlockIdentity(saved))).toEqual(await publicKeyOf(key))
-})
-
-it('keeps the plaintext key where the device has no key store', async () => {
-  storeAvailable = false
-  const { identity } = await createIdentity('ci', 'machine')
-
-  expect(await protectMachineKey(identity)).toEqual(identity)
 })

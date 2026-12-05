@@ -239,7 +239,6 @@ export const doctor = defineCommand({
       )
     for (const name of report.needsRotation) print(`needs rotation: ${name}`)
     const identity = readIdentity(process.env)
-    if (identity?.kind === 'machine' && 'key' in identity) print('machine key: unprotected file')
     // Anchors from the owner chain this vault was opened against, not from rereading owner.json.
     const audit = verifyAudit(vault.layout, vault.layout.anchorsFileFor(vault.state.origin))
     print(audit.ok ? `audit: ok (${audit.records} records)` : `audit: BROKEN: ${audit.reason}`)

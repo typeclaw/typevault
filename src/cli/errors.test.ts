@@ -64,19 +64,6 @@ it('reports corrupt runtime grants to doctor', async () => {
   expect(result.stderr).toContain(layout.grantsFile)
 })
 
-it('says when a machine key is kept unprotected, at init and in doctor', async () => {
-  // given a device with no OS key store (a test run never uses one)
-  const init = await cli(['init', '--machine'])
-
-  // when doctor runs
-  const result = await cli(['doctor'])
-
-  // then both say the key sits unprotected in identity.json
-  expect(init.stderr).toContain('kept unprotected in identity.json')
-  expect(result.code).toBe(0)
-  expect(result.stdout).toContain('machine key: unprotected file\n')
-})
-
 it('reports filesystem initialization failure in one line', async () => {
   expect((await cli(['init', '--machine'])).code).toBe(0)
   rmSync(join(project, '.typevault'), { recursive: true })

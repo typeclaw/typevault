@@ -15,7 +15,6 @@ import {
   type Identity,
   memberPublicOfIdentity,
   openMemberKey,
-  protectMachineKey,
   readIdentity,
   sealedCopyPath,
   sealMemberKey,
@@ -58,7 +57,7 @@ export async function ensureIdentity(env: Env, args: IdentityArgs): Promise<Iden
   const kind = args.machine === true ? 'machine' : 'human'
   const name = args.name ?? defaultName()
   const password = kind === 'human' ? await newPassword(passwords()) : undefined
-  const identity = await protectMachineKey((await createIdentity(name, kind, password)).identity)
+  const { identity } = await createIdentity(name, kind, password)
   writeIdentity(env, identity)
   if (identity.kind === 'human') {
     note(`created identity "${name}". Your Secret Key:\n\n  ${identity.secretKey}\n`)
@@ -66,7 +65,6 @@ export async function ensureIdentity(env: Env, args: IdentityArgs): Promise<Iden
     note('get back in (`typevault identity restore`). It stays on this device; never commit it.')
   } else {
     note(`created machine identity "${name}"`)
-    if ('key' in identity) note('no OS key store here: its key is kept unprotected in identity.json')
   }
   return identity
 }
