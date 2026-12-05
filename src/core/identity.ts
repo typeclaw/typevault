@@ -16,7 +16,7 @@ import { fromBase64, fromBase64Url, fromUtf8, toBase64, toBase64Url, utf8 } from
 import { TypeVaultError } from './errors'
 import { assertNoSymlinks, atomicWrite, ensureDir, ownerOnly } from './fsx'
 import { readJsonFile } from './json-file'
-import { loadSecret, storeSecret } from './key-store'
+import { loadSecret } from './key-store'
 import { configDir, type Layout } from './layout'
 import { generateSecretKeyCode, openWithPassword, sealWithPassword } from './password'
 import { type MemberKind, parseMemberName } from './state'
@@ -26,8 +26,9 @@ type Env = Readonly<Record<string, string | undefined>>
 
 /**
  * Who this device acts as, in every vault. A human's member key is sealed by their password and Secret Key; a
- * machine (CI, an agent host) has no one to type a password: its member key is wrapped by a key in this device's OS
- * key store, opened with no prompt, or held directly where the device has no store.
+ * machine (CI, an agent host) has no one to type a password, so its member key is held in the file, and the identity
+ * moves with it to another device or container. typevault 1.0.0 wrapped a new machine key with this device's OS key
+ * store instead; such an identity still opens here, through the store that holds its wrapping key.
  */
 export type Identity = PublicKey &
   (
@@ -44,7 +45,7 @@ export type Identity = PublicKey &
     | { readonly v: 1; readonly kind: 'machine'; readonly name: string; readonly wrappedKey: WrappedKey }
   )
 
-/** A member key sealed with AES-GCM by a key stored under `account` in the OS key store. */
+/** A member key sealed with AES-GCM by a key stored under `account` in the OS key store (typevault 1.0.0 only). */
 export type WrappedKey = z.infer<typeof WrappedKeySchema>
 type WrappedMachine = Extract<Identity, { readonly wrappedKey: WrappedKey }>
 
@@ -104,26 +105,6 @@ export async function createIdentity(
   const secretKey = generateSecretKeyCode()
   const sealedKey = await sealMemberKey(key, password, secretKey)
   return { identity: { v: 1, kind, name, secretKey, sealedKey, ...pub }, key }
-}
-
-/**
- * A new machine identity with its key wrapped by a key kept in this device's OS key store, so identity.json alone opens
- * nothing. Unchanged (the key held in the file) where the device has no usable store.
- */
-export async function protectMachineKey(identity: Identity): Promise<Identity> {
-  if (identity.kind !== 'machine' || !('key' in identity)) return identity
-  const wrapping = crypto.getRandomValues(new Uint8Array(32))
-  const account = `${identity.name}-${randomToken(12)}`
-  if (!(await storeSecret(account, toBase64(wrapping)))) return identity
-  const nonce = crypto.getRandomValues(new Uint8Array(12))
-  const sealed = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: nonce, additionalData: new Uint8Array(utf8(identity.recipient)) },
-    await wrappingKey(wrapping),
-    new Uint8Array(utf8(identity.key)),
-  )
-  const { key: _, ...rest } = identity
-  const wrappedKey = { account, nonce: toBase64(nonce), ciphertext: toBase64(new Uint8Array(sealed)) }
-  return { ...rest, wrappedKey }
 }
 
 export const memberPublicOfIdentity = (identity: Identity): MemberPublic => ({
