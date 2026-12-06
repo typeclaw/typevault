@@ -17,8 +17,9 @@ lands in the wrong one. `-g` goes before `--` in `run`; `TYPEVAULT_GLOBAL=1` doe
 vault, even from a directory inside your home.
 
 If the project has `typevault` installed at a different version than the CLI you ran, the CLI refuses before opening
-the vault. Use a trusted installation of the project's version. If you already trust the checkout, you can also run
-its copy with `bunx typevault` or `bun run typevault`; TypeVault never runs it for you. The check does not apply to the
+the vault and suggests the command that runs the project's copy with its package manager (`bunx typevault`, `pnpm exec
+typevault`, `yarn exec typevault` or `npx typevault`, from the nearest directory with a `packageManager` field or a lockfile); TypeVault never runs
+it for you. The check does not apply to the
 global vault (`-g`), and `lock`, `daemon stop`, and `daemon status` remain available even when versions differ.
 
 Each container holds `vaults/<name>/`. `init` creates `default`. Vaults share the device's identity, not its permissions: each has its own owner, members, tiers, grants and audit trail.

@@ -107,8 +107,10 @@ function checkProjectVersion(): void {
   const env = process.env
   if (wantsGlobal(env)) return
   const cwd = process.cwd()
-  if (name === 'init') return requireProjectVersion(cwd)
-  requireCurrentProjectVersion(env, cwd)
+  // The hint never prints argument values, only that the retry must keep them.
+  const shown = argv.length > command.words.length ? [...command.words, '...'] : command.words
+  if (name === 'init') return requireProjectVersion(cwd, shown)
+  requireCurrentProjectVersion(env, cwd, shown)
 }
 
 if (wantsUsage || wantsVersion) {

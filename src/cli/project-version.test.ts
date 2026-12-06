@@ -67,7 +67,45 @@ it('reports a hoisted version mismatch as a conflict', () => {
   installVersion(base, OTHER_VERSION)
 
   // when the project version is checked, then it reports a conflict
-  expect(() => requireProjectVersion(project)).toThrow(expect.objectContaining({ code: 'conflict' }))
+  expect(() => requireProjectVersion(project, ['ls'])).toThrow(expect.objectContaining({ code: 'conflict' }))
+})
+
+it.each([
+  ['a bun.lock', { 'bun.lock': '' }, 'bunx typevault'],
+  ['a bun.lockb', { 'bun.lockb': '' }, 'bunx typevault'],
+  ['a pnpm lockfile', { 'pnpm-lock.yaml': '' }, 'pnpm exec typevault'],
+  ['a yarn lockfile', { 'yarn.lock': '' }, 'yarn exec typevault'],
+  ['an npm lockfile', { 'package-lock.json': '{}' }, 'npx typevault'],
+  [
+    'packageManager over a lockfile',
+    { 'package.json': '{"packageManager":"pnpm@9.0.0"}', 'yarn.lock': '' },
+    'pnpm exec typevault',
+  ],
+  [
+    'an unknown packageManager',
+    { 'package.json': '{"packageManager":"deno@2"}', 'yarn.lock': '' },
+    'yarn exec typevault',
+  ],
+  ['a malformed package.json', { 'package.json': '{', 'package-lock.json': '{}' }, 'npx typevault'],
+  ['an unreadable package.json', { 'package.json/': '', 'package-lock.json': '{}' }, 'npx typevault'],
+  [
+    'a project lockfile over a workspace packageManager',
+    { 'project/pnpm-lock.yaml': '', 'package.json': '{"packageManager":"yarn@4.0.0"}' },
+    'pnpm exec typevault',
+  ],
+  ['nothing', {}, 'bunx typevault'],
+] as const)('suggests the project runner for %s', (_, files, runner) => {
+  // given a hoisted mismatch and the package manager files of the workspace (a trailing / makes a directory)
+  installVersion(base, OTHER_VERSION)
+  for (const [file, text] of Object.entries(files)) {
+    if (file.endsWith('/')) mkdirSync(join(base, file))
+    else writeFileSync(join(base, file), text)
+  }
+
+  // when the project version is checked, then the refusal names the runner and the command, never its arguments
+  expect(() => requireProjectVersion(project, ['grant', 'add'])).toThrow(
+    `this project uses typevault ${OTHER_VERSION}, not ${PACKAGE_VERSION}. did you mean \`${runner} grant add\`?`,
+  )
 })
 
 it('refuses a project daemon start before creating state or run files', async () => {
@@ -81,9 +119,7 @@ it('refuses a project daemon start before creating state or run files', async ()
   // then it reports the hoisted mismatch without creating state or daemon files
   expect(result.code).toBe(1)
   expect(result.stderr).toContain(`this project uses typevault ${OTHER_VERSION}, not ${PACKAGE_VERSION}`)
-  expect(result.stderr).toContain(
-    `use a trusted installation of typevault ${OTHER_VERSION}, or this project's copy if you trust this checkout`,
-  )
+  expect(result.stderr).toContain('did you mean `bunx typevault daemon start`?')
   expect(existsSync(run)).toBe(false)
   expect(existsSync(state)).toBe(false)
   expect(existsSync(join(project, '.typevault', 'owner.json'))).toBe(true)
@@ -116,9 +152,11 @@ it.each(['directory', 'nested path'] as const)('guards daemon run against the ex
   // when the daemon is pointed at the vault instead of using its cwd
   const result = await cli(['daemon', 'run', '--project-dir', target], worker)
 
-  // then it checks the selected vault's project before creating state
+  // then it checks the selected vault's project before creating state, and the hint keeps the explicit target
   expect(result.code).toBe(1)
   expect(result.stderr).toContain(`this project uses typevault ${OTHER_VERSION}, not ${PACKAGE_VERSION}`)
+  expect(result.stderr).toContain('did you mean `bunx typevault daemon run ...` (same arguments)?')
+  expect(result.stderr).not.toContain(target)
   expect(existsSync(state)).toBe(false)
   expect(existsSync(run)).toBe(false)
 })
@@ -162,6 +200,8 @@ it('checks the project containing a named vault, never a package inside the cont
   const refused = await cli(args)
   expect(refused.code).toBe(1)
   expect(refused.stderr).toContain('this project uses typevault ' + OTHER_VERSION)
+  expect(refused.stderr).toContain('did you mean `bunx typevault tier ls ...` (same arguments)?')
+  expect(refused.stderr).not.toContain('ops')
   installVersion(container, OTHER_VERSION)
   installVersion(project, PACKAGE_VERSION)
   const matching = await cli(args)
@@ -174,6 +214,9 @@ it('rejects a foreground daemon version mismatch before migrating its root-layou
   const result = await cli(['daemon', 'run'])
   expect(result.code).toBe(1)
   expect(result.stderr).toContain('this project uses typevault ' + OTHER_VERSION)
+  expect(result.stderr).toContain('did you mean `bunx typevault daemon run`?')
+  const selected = await cli(['--vault', 'default', 'daemon', 'run'])
+  expect(selected.stderr).toContain('did you mean `bunx typevault daemon run ...` (same arguments)?')
   expect(existsSync(join(project, '.typevault', 'owner.json'))).toBe(true)
   expect(existsSync(state)).toBe(false)
   expect(existsSync(run)).toBe(false)

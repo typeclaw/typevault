@@ -72,8 +72,9 @@ export const daemon = defineCommand({
         // Consume the launcher marker before doing any work that could spawn another process.
         delete env[INTERNAL_WORKER]
         if (!worker) {
-          if (args['project-dir'] !== undefined) requireProjectVersion(projectRootOf(args['project-dir']))
-          else if (!wantsGlobal(env)) requireCurrentProjectVersion(env, process.cwd())
+          const command = process.argv.length > 4 ? ['daemon', 'run', '...'] : ['daemon', 'run']
+          if (args['project-dir'] !== undefined) requireProjectVersion(projectRootOf(args['project-dir']), command)
+          else if (!wantsGlobal(env)) requireCurrentProjectVersion(env, process.cwd(), command)
         }
         const promptPort = promptPortOf(env['TYPEVAULT_PROMPT_PORT'])
         const publicUrl = env['TYPEVAULT_PUBLIC_URL']

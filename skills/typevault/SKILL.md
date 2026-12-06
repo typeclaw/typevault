@@ -1,7 +1,7 @@
 ---
 name: typevault
 description: Use secrets from a TypeVault vault without leaking them into transcripts. Use when a task needs an API key, password, token, OAuth credential, SSH key or TOTP code, when a project has a `.typevault/` directory or `TYPEVAULT_GRANT` is set, or when the user mentions TypeVault, storing a secret, granting an agent access, or redacting secrets from output.
-allowed-tools: Bash(typevault:*), Bash(bunx typevault:*)
+allowed-tools: Bash(typevault:*), Bash(bunx typevault:*), Bash(pnpm exec typevault:*), Bash(yarn exec typevault:*), Bash(npx typevault:*)
 ---
 
 # TypeVault
@@ -170,6 +170,9 @@ they lock it; a machine member's daemon starts on its own.
 ## Troubleshooting
 
 - **No vault found**: you're outside a project. Run `typevault init` there, or use `-g` for the global vault.
+- **`this project uses typevault X, not Y. did you mean ...?`**: the project installs its own TypeVault. Rerun the
+  same command with only `typevault` replaced by the suggested runner (such as `bunx typevault`), keeping every
+  argument and option (`...` marks them), and keep using that runner in this project.
 - **The vault is locked**: ask the user to run `typevault unlock` in their terminal. Never ask for their password,
   and never pipe one with `--vault-password-stdin`. If they're on a Mac with Touch ID and haven't turned it on
   for TypeVault yet, suggest `typevault touch-id enable` once, so later unlocks take a touch instead of the password.
