@@ -3,7 +3,7 @@
 **File-based vault for your agents.** Each agent session gets only the secrets its grant allows. Programs get the
 values as env vars with their output redacted (best effort), and every read a live grant allows is logged.
 
-[![npm version](https://img.shields.io/npm/v/typevault?color=cb3837&logo=npm)](https://www.npmjs.com/package/typevault) [![MIT license](https://img.shields.io/badge/license-MIT-blue)](#license)
+[![npm version](https://img.shields.io/npm/v/typevault?color=2ea44f&logo=npm)](https://www.npmjs.com/package/typevault) [![MIT license](https://img.shields.io/badge/license-MIT-blue)](#license)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/overview-dark.png">
