@@ -1,0 +1,113 @@
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+
+@source '../../node_modules/fumadocs-ui/dist/**/*.js';
+
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+
+  /* Brand scale anchored on the key gold of the README diagrams (#9a6700 light, #d29922 dark). */
+  --color-brand-50: #fdf8e7;
+  --color-brand-100: #fbefc4;
+  --color-brand-200: #f6dd8a;
+  --color-brand-300: #e3b341;
+  --color-brand-400: #d29922;
+  --color-brand-500: #b7861a;
+  --color-brand-600: #9a6700;
+  --color-brand-700: #7d5200;
+  --color-brand-800: #633f00;
+  --color-brand-900: #4d3100;
+  --color-brand-950: #2e1d00;
+}
+
+/* Non-inline so bg-/text- utilities resolve through a :root var. #9a6700 is 5.3:1 on white. */
+@theme {
+  --color-brand-accent: #9a6700;
+}
+
+:root {
+  --color-fd-primary: #9a6700;
+}
+
+.dark {
+  --color-fd-primary: var(--color-brand-300);
+}
+
+/* Mouse-follow spotlight for the hero. --mx / --my are set by HeroSpotlight. */
+.hero-spotlight {
+  position: relative;
+  isolation: isolate;
+}
+
+.hero-spotlight-glow {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background:
+    radial-gradient(
+      28% 22% at var(--mx) var(--my),
+      rgba(210, 153, 34, 0.14) 0%,
+      rgba(210, 153, 34, 0.05) 45%,
+      rgba(210, 153, 34, 0) 100%
+    ),
+    radial-gradient(80% 60% at 50% -10%, rgba(246, 221, 138, 0.35) 0%, rgba(246, 221, 138, 0) 70%);
+  transition: background 240ms ease-out;
+}
+
+.dark .hero-spotlight-glow {
+  background:
+    radial-gradient(
+      26% 20% at var(--mx) var(--my),
+      rgba(227, 179, 65, 0.12) 0%,
+      rgba(183, 134, 26, 0.05) 50%,
+      rgba(46, 29, 0, 0) 100%
+    ),
+    radial-gradient(90% 60% at 50% -10%, rgba(125, 82, 0, 0.25) 0%, rgba(46, 29, 0, 0) 70%);
+}
+
+.hero-lit-text {
+  background-image: radial-gradient(
+    70% 120% at var(--mx) var(--my),
+    var(--color-brand-400) 0%,
+    var(--color-brand-600) 40%,
+    var(--color-brand-800) 75%
+  );
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.dark .hero-lit-text {
+  background-image: radial-gradient(
+    70% 120% at var(--mx) var(--my),
+    #fff6d6 0%,
+    var(--color-brand-200) 30%,
+    var(--color-brand-400) 65%,
+    var(--color-brand-600) 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-spotlight-glow {
+    transition: none;
+  }
+}
+
+/* Shiki dual-theme (defaultColor: false): each theme is selected purely by CSS; the card owns the background. */
+.shiki-card {
+  background-color: transparent;
+}
+
+.shiki-card,
+.shiki-card span {
+  color: var(--shiki-light);
+}
+
+.dark .shiki-card,
+.dark .shiki-card span {
+  color: var(--shiki-dark);
+}
