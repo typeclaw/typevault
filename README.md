@@ -1,27 +1,27 @@
 # TypeVault
 
-**Secrets for agents, not for transcripts.** A CLI-first vault that gives each agent session only the secrets its
-grant allows. Values reach programs, never the model, and every read is logged.
+**File-based vault for your agents.** Each agent session gets only the secrets its grant allows. Programs get the
+values as env vars with their output redacted (best effort), and every read a live grant allows is logged.
 
 [![npm version](https://img.shields.io/npm/v/typevault?color=cb3837&logo=npm)](https://www.npmjs.com/package/typevault) [![MIT license](https://img.shields.io/badge/license-MIT-blue)](#license)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/overview-dark.png">
-  <img alt="An agent session reads through the daemon with a grant; the daemon holds the unlocked keys, decrypts the vault committed in git and logs every read" src="docs/diagrams/overview-light.png">
+  <img alt="Without TypeVault, .env holds your keys: it is not safe to commit, the agent can read every key, and command output is not redacted. With TypeVault, the same .env holds typevault:// names only: it is safe to commit, the agent can read only what you grant, and command output is redacted on a best-effort basis" src="docs/diagrams/overview-light.png">
 </picture>
 
 ## Why TypeVault
 
-|                        |                                                                                                    |
-| ---------------------- | -------------------------------------------------------------------------------------------------- |
-| **Grants, not keys**   | Agents get a short-lived grant scoped to tiers, names and a TTL. Revoking it takes effect at once. |
-| **Tiers are keys**     | Each tier has its own keypair, so access comes from holding a key, not from a permission check.    |
-| **Your own key**       | Every person and machine has its own key. Nobody passes a shared key or password around.           |
-| **Commit it to git**   | `.typevault/` holds only ciphertext, wrapped keys and signed files. Rollbacks are refused.         |
-| **Out of transcripts** | `run` passes secrets as env vars and redacts the output. The model never sees a value.             |
-| **Ask a human**        | A one-time link where the browser encrypts the value before it is sent.                            |
-| **Audited**            | Every read through a live grant is logged with its label and reason, in a verifiable hash chain.   |
-| **Imports**            | 1Password straight from the app, plus `.env`, Bitwarden, LastPass, KeePass and CSV.                |
+|                        |                                                                                                                  |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| **Grants, not keys**   | Agents get a short-lived grant scoped to tiers, names and a TTL. Revoking a live grant takes effect at once.     |
+| **Tiers are keys**     | Each tier has its own keypair, so access comes from holding a key, not from a permission check.                  |
+| **Your own key**       | Every person and machine has its own key. Nobody passes a shared key or password around.                         |
+| **Commit it to git**   | `.typevault/` holds only ciphertext, wrapped keys and signed files. Rollbacks are refused.                       |
+| **Out of transcripts** | `run` passes secrets as env vars and redacts the output, best effort ([limits](docs/reference.md#known-limits)). |
+| **Ask a human**        | A one-time link where the browser encrypts the value before it is sent.                                          |
+| **Audited**            | Every read a live grant allows is logged with its label and reason, in a verifiable hash chain.                  |
+| **Imports**            | 1Password straight from the app, plus `.env`, Bitwarden, LastPass, KeePass and CSV.                              |
 
 TypeVault is general-purpose: any agent runtime can use it. [TypeClaw](https://github.com/typeclaw/typeclaw) is its
 first consumer, sandboxing each session and mounting only the agent socket.

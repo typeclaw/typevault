@@ -5,80 +5,130 @@
     <title>TypeVault overview</title>
     <link rel="stylesheet" href="diagram.css" />
     <style>
+      :root {
+        --danger: #cf222e;
+      }
+      [data-theme='dark'] {
+        --danger: #f85149;
+      }
       .grid {
         display: grid;
-        grid-template-columns: 250px 250px 250px;
-        justify-content: space-between;
-        row-gap: 64px;
-        align-items: center;
+        grid-template-columns: 1fr 1fr;
+        column-gap: 24px;
       }
-      #run {
-        margin-top: 12px;
-        background: var(--box);
+      .side {
+        padding: 18px 20px 8px;
+      }
+      .side.bad h3 {
+        color: var(--danger);
+      }
+      .side.good {
+        border-color: var(--safe);
+      }
+      .side.good h3 {
+        color: var(--safe);
+      }
+      .file {
+        margin: 14px 0 6px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--bg);
+        overflow: hidden;
+      }
+      .file .name {
+        padding: 5px 12px;
+        border-bottom: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .file .body {
+        padding: 8px 12px;
+        line-height: 1.7;
+      }
+      .leak {
+        color: var(--danger);
+      }
+      .ref {
+        color: var(--safe);
+      }
+      .rows {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .rows li {
+        display: grid;
+        grid-template-columns: 18px 120px 1fr;
+        align-items: baseline;
+        padding: 9px 0;
+        border-top: 1px solid var(--line);
+      }
+      .rows li:first-child {
+        border-top: 0;
+      }
+      .mark {
+        font-weight: 700;
+      }
+      .bad .mark {
+        color: var(--danger);
+      }
+      .good .mark {
+        color: var(--safe);
+      }
+      .rows .what {
+        color: var(--muted);
       }
     </style>
   </head>
   <body>
     <div class="canvas">
       <div class="grid">
-        <div></div>
-        <div class="box" id="human">
-          <h3>You</h3>
-          <p><code>typevault unlock</code> once, with your password and Secret Key</p>
-        </div>
-        <div></div>
-
-        <div class="box dashed" id="agent">
-          <h3>Agent session</h3>
-          <p>Holds a grant, never a key: <code>TYPEVAULT_GRANT</code></p>
-          <div class="box" id="run">
-            <code>typevault run -- ./deploy.sh</code>
-            <p>Secrets arrive as env vars; output comes back redacted</p>
+        <div class="box side bad">
+          <h3>Without TypeVault</h3>
+          <p>Your keys sit in a file your agent can read.</p>
+          <div class="file">
+            <div class="name"><code>.env</code></div>
+            <div class="body">
+              <code>OPENAI_API_KEY=<span class="leak">sk-live-4f9a2c…</span></code
+              ><br />
+              <code>STRIPE_KEY=<span class="leak">sk_live_51Hq8…</span></code
+              ><br />
+              <code>GITHUB_TOKEN=<span class="leak">ghp_8kQx2…</span></code>
+            </div>
           </div>
-        </div>
-        <div class="box accent" id="daemon">
-          <h3>Daemon</h3>
-          <ul>
-            <li>holds the unlocked keys</li>
-            <li>checks each grant's tiers, names and TTL</li>
-            <li>revokes instantly, with derived grants</li>
+          <ul class="rows">
+            <li><span class="mark">✗</span><span class="what">The file holds</span><span>your keys</span></li>
+            <li><span class="mark">✗</span><span class="what">Safe to commit</span><span>no</span></li>
+            <li><span class="mark">✗</span><span class="what">Agent can read</span><span>every key</span></li>
+            <li><span class="mark">✗</span><span class="what">Command output</span><span>not redacted</span></li>
           </ul>
         </div>
-        <div class="box" id="vault">
-          <h3><code>.typevault/</code> in git</h3>
-          <ul>
-            <li>entries, age-encrypted and signed</li>
-            <li>tier keys, wrapped to members</li>
-            <li>member keys, sealed</li>
-            <li>owner-signed manifests</li>
+        <div class="box side good">
+          <h3>With TypeVault</h3>
+          <p>Same file, no keys in it. TypeVault fills them in when your agent runs a command.</p>
+          <div class="file">
+            <div class="name"><code>.env</code></div>
+            <div class="body">
+              <code>OPENAI_API_KEY=<span class="ref">typevault://openai</span></code
+              ><br />
+              <code>STRIPE_KEY=<span class="ref">typevault://stripe</span></code
+              ><br />
+              <code>GITHUB_TOKEN=<span class="ref">typevault://github/bot</span></code>
+            </div>
+          </div>
+          <ul class="rows">
+            <li><span class="mark">✓</span><span class="what">The file holds</span><span>names only</span></li>
+            <li><span class="mark">✓</span><span class="what">Safe to commit</span><span>yes</span></li>
+            <li><span class="mark">✓</span><span class="what">Agent can read</span><span>only what you grant</span></li>
+            <li>
+              <span class="mark">✓</span><span class="what">Command output</span><span>redacted, best effort</span>
+            </li>
           </ul>
-          <span class="tag safe">no key in the clear</span>
-        </div>
-
-        <div class="box" id="issuer">
-          <h3>Issuer</h3>
-          <p>You, TypeClaw or CI. Mints grants up to the owner-signed ceiling of its admin socket</p>
-        </div>
-        <div></div>
-        <div class="box" id="audit">
-          <h3>Audit log</h3>
-          <p>Every read, with its label and reason; hash-chained and anchored in git</p>
         </div>
       </div>
-      <p class="caption">
-        The model sees a grant and redacted output. Keys stay in the daemon; values go only to the program that needs
-        them.
-      </p>
     </div>
     <script type="module">
-      import { link, draw } from './links.js'
-      link('human', 'b', 'daemon', 't', 'your key, for 8h')
-      link('agent', 'r', 'daemon', 'l', 'read', { shift: -24, lift: 12 })
-      link('daemon', 'l', 'agent', 'r', 'values', { shift: 24, lift: -12, cls: 'accent' })
-      link('daemon', 'r', 'vault', 'l', 'decrypt', { lift: 12 })
-      link('issuer', 't', 'agent', 'b', 'hands over a grant')
-      link('issuer', 'r', 'daemon', 'b', 'mint grant', { toShift: -50, labelAt: 0.3 })
-      link('daemon', 'b', 'audit', 'l', 'every read', { shift: 50, toShift: 0, labelAt: 0.7 })
+      import { draw } from './links.js'
       draw()
     </script>
   </body>
