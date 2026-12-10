@@ -133,6 +133,34 @@ it('publishes a write, shares the mirror across projects and refuses production 
   expect(() => gitUrl(url, {})).toThrow('git+ssh:// or git+https://')
 })
 
+it('says what each publish changed without naming entries', async () => {
+  const subject = () => git(bare, 'log', '-1', '--format=%s')
+  await write(vault, 'first')
+  expect(subject()).toBe('vault: add 1 entry')
+  await write(vault, 'second')
+  expect(subject()).toBe('vault: update 1 entry')
+  await access.remove(name)
+  expect(subject()).toBe('vault: remove 1 entry')
+})
+
+it('counts several entries and metadata in one publish, and claims nothing for an unchanged tree', async () => {
+  const subject = () => git(bare, 'log', '-1', '--format=%s')
+  const fields = { key: { type: 'text' as const, value: 'batch' } }
+  await access.importEntries(
+    [
+      { name: parseEntryName('one'), fields },
+      { name: parseEntryName('two'), fields },
+    ],
+    'team',
+  )
+  expect(subject()).toBe('vault: add 2 entries')
+  await new Admin(vault).rotate('team')
+  expect(subject()).toBe('vault: update 2 entries; update tiers')
+  const tiers = readFileSync(join(mirror.vault, 'tiers.json'))
+  await vault.write(() => vault.commit(new Txn().put('tiers.json', tiers)))
+  expect(subject()).toMatch(/^vault: (no data changes|update audit anchors)$/)
+})
+
 it('refuses to publish a tree another mirror could not fetch', async () => {
   const original = git(bare, 'rev-parse', 'HEAD')
   // Unlike the reserved name "con", this non-vault path can be staged on every OS.
