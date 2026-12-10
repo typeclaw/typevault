@@ -98,6 +98,21 @@ console.error('a typevault daemon is still shutting down here')
 process.exit(1)
 `
 
+// Stands in for a daemon being started: like a real one it refuses to start while another holds the daemon lock, and
+// otherwise takes it and serves until killed.
+const STARTING_DAEMON = `
+import { join } from 'node:path'
+import { holdLock } from ${JSON.stringify(LOCK_MODULE)}
+const run = process.argv[2]
+if (holdLock(join(run, 'daemon.lock')) === undefined) {
+  console.error('typevault: a typevault daemon is still shutting down here')
+  process.exit(1)
+}
+await Bun.write(join(run, 'started.pid'), String(process.pid))
+Bun.serve({ unix: join(run, 'agent.sock'), fetch: () => Response.json({ ok: true, pid: process.pid }) })
+setInterval(() => {}, 1 << 30)
+`
+
 let root: string
 let layout: Layout
 let standIns: Subprocess[] = []
@@ -290,6 +305,28 @@ it('keeps waiting for the daemon that won a race to start, even before it opens 
     await startBackground(layout, {}, [process.execPath, join(root, 'losing.ts'), layout.run, join(root, 'winner.ts')])
   } finally {
     process.kill(Number(readFileSync(join(layout.run, 'winner.pid'), 'utf8')), 'SIGKILL')
+    // Windows closes a killed process's handles after it returns; removing its files before then fails with EBUSY.
+    while (isLockHeld(join(layout.run, 'daemon.lock'))) await Bun.sleep(10)
+  }
+})
+
+it('starts once a daemon that closed its socket but is still cleaning up has finished', async () => {
+  // given a daemon told to stop: its socket is closed, its cleanup still running with the daemon lock held
+  const old = await standIn(SLOW_DAEMON)
+  await tellToStop(old.process)
+  expect(await old.next()).toContain('closed')
+  writeFileSync(join(root, 'starting.ts'), STARTING_DAEMON)
+
+  try {
+    // when a new daemon is started
+    await startBackground(layout, {}, [process.execPath, join(root, 'starting.ts'), layout.run])
+
+    // then it started after the old one's cleanup instead of losing the daemon lock to it
+    expect(cleaned()).toBe(true)
+    expect(existsSync(join(layout.run, 'started.pid'))).toBe(true)
+  } finally {
+    const started = join(layout.run, 'started.pid')
+    if (existsSync(started)) process.kill(Number(readFileSync(started, 'utf8')), 'SIGKILL')
     // Windows closes a killed process's handles after it returns; removing its files before then fails with EBUSY.
     while (isLockHeld(join(layout.run, 'daemon.lock'))) await Bun.sleep(10)
   }
