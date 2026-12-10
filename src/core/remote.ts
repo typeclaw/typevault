@@ -349,15 +349,15 @@ export async function publish(
       }
       const tree = (await git(['write-tree'], candidate)).text
       await safeTree(git, tree)
+      const diff = (await git(['diff-tree', '-r', '-z', '--no-renames', '--name-status', tip, tree])).text
+      const message = commitMessage(diff.split('\0').filter(Boolean))
       const identity = []
       for (const [key, value] of [
         ['user.name', 'TypeVault'],
         ['user.email', 'typevault@localhost'],
       ] as const)
         if ((await git(['config', '--get', key], undefined, true)).code !== 0) identity.push('-c', `${key}=${value}`)
-      const commit = (
-        await git([...identity, 'commit-tree', tree, '-p', tip, '-m', 'vault: update signed vault data'], candidate)
-      ).text
+      const commit = (await git([...identity, 'commit-tree', tree, '-p', tip, '-m', message], candidate)).text
       const pushed = await git(
         ['push', '--porcelain', '--no-follow-tags', `--force-with-lease=${ref}:${tip}`, 'origin', `${commit}:${ref}`],
         undefined,
@@ -402,4 +402,27 @@ export async function publish(
     tip = next
   }
   throw new TypeVaultError('conflict', 'remote kept changing; retry the write')
+}
+
+/** Says what a publish changed using only what the commit's tree diff already shows: opaque entry ids are
+ * counted, never named. Audit anchors ride along with most publishes, so they are named only when alone.
+ * `diff` is `git diff-tree --name-status -z` output split into status/path pairs. */
+function commitMessage(diff: readonly string[]): string {
+  const counts = { A: 0, M: 0, D: 0 }
+  const areas = new Set<string>()
+  for (let i = 0; i + 1 < diff.length; i += 2) {
+    const [status, path] = [diff[i] as keyof typeof counts, diff[i + 1]!]
+    if (dirname(path) === 'entries') counts[status]++
+    else areas.add(path.split('/')[0]!.replace(/\.jsonl?$/, ''))
+  }
+  const entries = (verb: string, n: number) => (n ? [`${verb} ${n} ${n === 1 ? 'entry' : 'entries'}`] : [])
+  const data = [...areas].filter((area) => area !== 'audit-anchors').sort()
+  const parts = [
+    ...entries('add', counts.A),
+    ...entries('update', counts.M),
+    ...entries('remove', counts.D),
+    ...(data.length ? [`update ${data.join(', ')}`] : []),
+  ]
+  if (!parts.length && areas.size) parts.push('update audit anchors')
+  return `vault: ${parts.join('; ') || 'no data changes'}`
 }
