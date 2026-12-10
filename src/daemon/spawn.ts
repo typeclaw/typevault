@@ -321,17 +321,17 @@ export async function startBackground(
   stdin?: string,
 ): Promise<void> {
   ensureDir(layout.run, 0o700)
-  // A daemon still cleaning up has closed its sockets but holds the daemon lock until it is done: a start now would
-  // lose the lock to it. One that answers meanwhile won a race to start, as below. The cleanup gets the budget
-  // `stopDaemon` gives it, and the new daemon its own full start timeout after.
-  const cleanedBy = Date.now() + STOP_TIMEOUT_MS
+  // A daemon holding the lock without answering is still cleaning up (its sockets already closed) or still starting
+  // (not serving yet): a start now would lose the lock to it. One that answers meanwhile won a race to start, as below.
+  // Either gets a full start timeout, and the new daemon its own after.
+  const heldUntil = Date.now() + START_TIMEOUT_MS
   while (isLockHeld(layout.daemonLock)) {
     if (await isDaemonAlive(layout.agentSocket)) return
     // The ping can take a while: the lock may have freed during it.
-    if (Date.now() > cleanedBy && isLockHeld(layout.daemonLock)) {
+    if (Date.now() > heldUntil && isLockHeld(layout.daemonLock)) {
       throw new TypeVaultError(
         'unavailable',
-        `the typevault daemon did not start: a typevault daemon is still shutting down here (${layout.daemonLock} is still held)`,
+        `the typevault daemon did not start: another typevault daemon is starting or shutting down here (${layout.daemonLock} is still held)`,
       )
     }
     await Bun.sleep(POLL_MS)
