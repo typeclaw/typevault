@@ -13,7 +13,11 @@ const SummaryShape = {
   needsRotation: z.boolean(),
 }
 
-export const EntrySummarySchema = z.object({ ...SummaryShape, fieldNames: z.array(z.string()) })
+export const EntrySummarySchema = z.object({
+  ...SummaryShape,
+  fieldNames: z.array(z.string()),
+  envNames: z.array(z.string()),
+})
 export const EntryValueSchema = z.object({
   ...SummaryShape,
   id: z.string(),
