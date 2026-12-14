@@ -4,6 +4,7 @@ import { type EntryName, type Field, isReservedEnvName } from '../core/naming'
 import type { EntryPayload } from '../core/payload'
 import { reachesTier, type VaultState } from '../core/state'
 import type { PutOptions } from '../core/vault'
+import { envNames } from './env'
 
 export type EntrySummary = {
   readonly name: EntryName
@@ -14,9 +15,11 @@ export type EntrySummary = {
   readonly needsRotation: boolean
   /** Names only: listing never hands out values. */
   readonly fieldNames: readonly string[]
+  /** The variables `run` sets from this entry for this reader. */
+  readonly envNames: readonly string[]
 }
 
-export type EntryValue = Omit<EntrySummary, 'fieldNames'> & {
+export type EntryValue = Omit<EntrySummary, 'fieldNames' | 'envNames'> & {
   readonly id: string
   readonly created: string
   readonly fields: Readonly<Record<string, Field>>
@@ -108,7 +111,7 @@ export function toValue(tier: string, id: string, rev: number, payload: EntryPay
   }
 }
 
-export const toSummary = (value: EntryValue): EntrySummary => ({
+export const toSummary = (value: EntryValue, ownTiers: readonly string[]): EntrySummary => ({
   name: value.name,
   tier: value.tier,
   rev: value.rev,
@@ -116,6 +119,7 @@ export const toSummary = (value: EntryValue): EntrySummary => ({
   rotated: value.rotated,
   needsRotation: value.needsRotation,
   fieldNames: Object.keys(value.fields),
+  envNames: envNames(value, ownTiers),
 })
 
 /** Whether `signer` is at least as privileged as a reader holding `ownTiers`. */

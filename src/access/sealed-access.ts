@@ -22,6 +22,7 @@ import {
   putOptionsOf,
   type SetInput,
   toSummary,
+  toValue,
 } from './types'
 
 type Env = Readonly<Record<string, string | undefined>>
@@ -111,7 +112,7 @@ export class SealedAccess implements Access {
   }
 
   async list(): Promise<readonly EntrySummary[]> {
-    return (await this.#entries()).map(toSummary)
+    return (await this.#entries()).map((value) => toSummary(value, this.#bundle.scope.tiers))
   }
 
   /** Its entries travel inside the sealed bundle, so there are no files here to fail. */
@@ -162,15 +163,10 @@ export class SealedAccess implements Access {
     })
     await this.#audit({ action: 'write', entries: [input.name], tiers: [tier] }, vault.anchorsFile)
     const { envelope, payload } = stored
-    return {
-      name: payload.name,
-      tier,
-      rev: envelope.rev,
-      tags: payload.tags,
-      rotated: payload.rotated,
-      needsRotation: false,
-      fieldNames: Object.keys(payload.fields),
-    }
+    return toSummary(
+      { ...toValue(tier, envelope.id, envelope.rev, payload), needsRotation: false },
+      this.#bundle.scope.tiers,
+    )
   }
 
   /**

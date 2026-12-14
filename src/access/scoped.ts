@@ -264,7 +264,7 @@ export class ScopedVault implements Access {
   }
 
   async list(): Promise<readonly EntrySummary[]> {
-    return (await this.#visible()).map((entry) => toSummary(valueOf(entry)))
+    return (await this.#visible()).map((entry) => this.#summary(entry))
   }
 
   async get(name: EntryName, reason?: string): Promise<EntryValue> {
@@ -278,13 +278,16 @@ export class ScopedVault implements Access {
     const fresh = await Promise.all(picked.map((entry) => this.#fresh(entry)))
     const names = fresh.map((entry) => entry.payload.name)
     await this.#audit({ action: 'read', entries: names, ...(reason === undefined ? {} : { reason }) })
+    return fresh.map((entry) => this.#remember(this.#valueWithWriter(entry)))
+  }
+
+  #valueWithWriter(entry: StoredEntry): EntryValue {
     const own = this.#identity.ownTiers ?? []
-    return fresh.map((entry) =>
-      this.#remember({
-        ...valueOf(entry),
-        trustedWriter: writtenFromAbove(entry.envelope.signer, this.#vault.state, own),
-      }),
-    )
+    return { ...valueOf(entry), trustedWriter: writtenFromAbove(entry.envelope.signer, this.#vault.state, own) }
+  }
+
+  #summary(entry: StoredEntry): EntrySummary {
+    return toSummary(this.#valueWithWriter(entry), this.#identity.ownTiers ?? [])
   }
 
   // The tier is chosen under the same exclusive lock as the write, from freshly read state, so a tier another
@@ -323,7 +326,7 @@ export class ScopedVault implements Access {
         (found) => this.#allows(found),
       )
       await this.#audit({ action: 'import', entries: stored.map((entry) => entry.payload.name), tiers: [tier] })
-      return stored.map((entry) => toSummary(valueOf(entry)))
+      return stored.map((entry) => this.#summary(entry))
     })
   }
 
@@ -341,7 +344,7 @@ export class ScopedVault implements Access {
     }
     const stored = await this.#vault.put(entryInputOf(input, tier), await this.#signerFor(tier), putOptionsOf(input))
     await this.#audit({ action: 'write', entries: [input.name], tiers: [tier] })
-    return toSummary(valueOf(stored))
+    return this.#summary(stored)
   }
 
   // The name is resolved once and the delete targets that copy's id: resolving it again could land on a copy that

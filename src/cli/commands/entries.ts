@@ -46,11 +46,12 @@ export const ls = defineCommand({
       `r${e.rev}`,
       e.rotated.slice(0, 10),
       e.fieldNames.join(','),
+      e.envNames.join(','),
       e.needsRotation ? 'needs-rotation' : '',
     ])
     print(
       table([
-        ['NAME', 'TIER', 'REV', 'ROTATED', 'FIELDS', ''],
+        ['NAME', 'TIER', 'REV', 'ROTATED', 'FIELDS', 'ENV', ''],
         ...rows.sort((a, b) => (a[0] ?? '').localeCompare(b[0] ?? '')),
       ]),
     )

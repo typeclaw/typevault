@@ -73,6 +73,9 @@ it(
 
     for (const caller of [alice, agent]) {
       expect(JSON.parse((await ok(caller, check)).stdout)).toEqual({ override: true, derived: false })
+      expect(JSON.parse((await ok(caller, ['ls', '--json'])).stdout)).toMatchObject([
+        { name: 'custom', envNames: ['MY_CUSTOM_KEY'] },
+      ])
     }
     await ok(alice, withPassword('key', 'rotate', 'default'), line('a'))
     expect(JSON.parse((await ok(alice, check)).stdout)).toEqual({ override: true, derived: false })
@@ -127,6 +130,10 @@ it.each(['live', 'sealed', 'derived'] as const)(
 
     for (const caller of [alice, higher]) {
       expect(JSON.parse((await ok(caller, check)).stdout)).toEqual({ override: false, derived: true })
+      // and ls names the variable run actually sets for this caller, not the ignored override
+      expect(JSON.parse((await ok(caller, ['ls', '--json'])).stdout)).toMatchObject([
+        { name: 'custom', envNames: ['CUSTOM'] },
+      ])
     }
   },
   SCENARIO_MS,
@@ -143,11 +150,11 @@ it(
     const token = (await ok(alice, ['grant', '--tier', 'default', '--label', 'agent:a'])).stdout.trim()
     const agent = { ...alice, TYPEVAULT_GRANT: token }
 
-    // then the agent reads through it, field names included
+    // then the agent reads through it, field and env names included
     expect(JSON.parse((await ok(agent, ['ls', '--json'])).stdout)).toMatchObject([
-      { name: 'openai', fieldNames: ['$default'] },
+      { name: 'openai', fieldNames: ['$default'], envNames: ['OPENAI'] },
     ])
-    expect((await ok(agent, ['ls'])).stdout).toMatch(/FIELDS[\s\S]*openai .*\$default/)
+    expect((await ok(agent, ['ls'])).stdout).toMatch(/FIELDS +ENV[\s\S]*openai .*\$default +OPENAI/)
 
     // and when the session is locked, the grant can't reach the vault until a person unlocks again
     await ok(alice, ['lock'])

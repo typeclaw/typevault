@@ -37,18 +37,7 @@ export function envFor(values: readonly EntryValue[], now: Date, policy: EnvPoli
   const env: Record<string, string> = {}
   const owner = new Map<string, string>()
   for (const value of values.filter((candidate) => envEligible(candidate, policy))) {
-    for (const [field, raw] of Object.entries(value.fields)) {
-      // Every child of run gets this projection, so a passkey's private key would reach programs that never asked
-      // for it. A program that signs with one names it with a typevault:// reference instead.
-      if (raw.type === 'passkey' || fieldValue(raw) === '') continue
-      // An entry from an included tier may pick its variable name only if its writer is at least as privileged
-      // as the runner; otherwise it gets the derived name, so a lower writer can't aim it at OPENAI_BASE_URL.
-      const ownOverride =
-        value.env !== undefined &&
-        (policy.ownTiers.includes(value.tier) || value.trustedWriter === true) &&
-        field === defaultFieldOf(value.fields)
-      const name = ownOverride && value.env !== undefined ? value.env : deriveEnvName(value.name, field)
-      if (name === undefined || isReservedEnvName(name)) continue
+    for (const [name, raw] of envVariables(value, policy.ownTiers)) {
       const previous = owner.get(name)
       if (previous !== undefined) throw new TypeVaultError('conflict', `${previous} and ${value.name} both set ${name}`)
       owner.set(name, value.name)
@@ -57,6 +46,27 @@ export function envFor(values: readonly EntryValue[], now: Date, policy: EnvPoli
   }
   return env
 }
+
+/** The variables `run` sets from one entry, each with the field it holds. */
+function envVariables(value: EntryValue, ownTiers: readonly string[]): readonly (readonly [string, Field])[] {
+  return Object.entries(value.fields).flatMap(([field, raw]) => {
+    // Every child of run gets this projection, so a passkey's private key would reach programs that never asked
+    // for it. A program that signs with one names it with a typevault:// reference instead.
+    if (raw.type === 'passkey' || fieldValue(raw) === '') return []
+    // An entry from an included tier may pick its variable name only if its writer is at least as privileged
+    // as the runner; otherwise it gets the derived name, so a lower writer can't aim it at OPENAI_BASE_URL.
+    const ownOverride =
+      value.env !== undefined &&
+      (ownTiers.includes(value.tier) || value.trustedWriter === true) &&
+      field === defaultFieldOf(value.fields)
+    const name = ownOverride && value.env !== undefined ? value.env : deriveEnvName(value.name, field)
+    return name === undefined || isReservedEnvName(name) ? [] : [[name, raw] as const]
+  })
+}
+
+/** Names only: what `ls` shows for an entry, so a caller can match it to the variable a program reads. */
+export const envNames = (value: EntryValue, ownTiers: readonly string[]): readonly string[] =>
+  envVariables(value, ownTiers).map(([name]) => name)
 
 export type ResolvedRefs = { readonly env: Readonly<Record<string, string>>; readonly values: readonly EntryValue[] }
 
