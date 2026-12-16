@@ -409,6 +409,83 @@ describe('secret prompt', () => {
     }
   })
 
+  it('stops while a grant waits on a prompt nobody submitted', async () => {
+    // given a grant whose wait on an open request has reached the daemon
+    const { token } = await grant('default', { tiers: ['member'] })
+    const access = new LiveAccess(layout.agentSocket, token)
+    const opened = await access.call('/v1/request', { name: 'resend', reason: 'mail' }, z.object({ id: z.string() }))
+    const arrived = Promise.withResolvers<void>()
+    const wait = PromptRequests.prototype.wait
+    const spy = spyOn(PromptRequests.prototype, 'wait').mockImplementation(function (this: PromptRequests, ...args) {
+      arrived.resolve()
+      return wait.apply(this, args)
+    })
+    try {
+      const waiting = access.call('/v1/request/wait', { id: opened.id }, z.json())
+      await arrived.promise
+
+      // when the daemon stops
+      await daemon.stop()
+
+      // then the stop finishes and releases the lock, and the waiter is let go
+      expect(isLockHeld(layout.daemonLock)).toBe(false)
+      await expect(waiting).rejects.toThrow()
+    } finally {
+      spy.mockRestore()
+      daemon = await startDaemon({ layout, env, keys: [owner] })
+    }
+  })
+
+  it('answers a page whose value is being stored before it stops', async () => {
+    // given a submission whose value is stored but not yet acknowledged to its page
+    const { token } = await grant('default', { tiers: ['member'], label: 'session:p' })
+    const access = new LiveAccess(layout.agentSocket, token)
+    const opened = await access.call(
+      '/v1/request',
+      { name: 'resend', preset: 'api_key', reason: 'send mail' },
+      z.object({ id: z.string(), url: z.string() }),
+    )
+    const stored = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const set = ScopedVault.prototype.set
+    const setSpy = spyOn(ScopedVault.prototype, 'set').mockImplementation(async function (this: ScopedVault, ...args) {
+      const summary = await set.apply(this, args)
+      stored.resolve()
+      await resume.promise
+      return summary
+    })
+    // The store resumes once prompt teardown has begun.
+    const stop = PromptRequests.prototype.stop
+    const stopSpy = spyOn(PromptRequests.prototype, 'stop').mockImplementation(function (this: PromptRequests) {
+      const stopping = stop.call(this)
+      resume.resolve()
+      return stopping
+    })
+    try {
+      const vault = await Vault.open(layout, [owner], {})
+      const recipients = [vault.state.tiers['member']?.recipient ?? '', vault.state.owner.recipient]
+      const now = new Date().toISOString()
+      const fields = { key: { type: 'secret' as const, value: 're_test_stop' } }
+      const payload = { v: 1, name: 'resend', fields, tags: [], created: now, rotated: now }
+      const posting = fetch(opened.url, {
+        method: 'POST',
+        body: new Uint8Array(await seal(recipients, utf8(JSON.stringify(payload)))),
+        headers: { 'content-type': 'application/octet-stream' },
+      })
+      await stored.promise
+
+      // when the daemon stops meanwhile
+      await daemon.stop()
+
+      // then the page hears that its value was kept
+      expect((await posting).status).toBe(204)
+    } finally {
+      setSpy.mockRestore()
+      stopSpy.mockRestore()
+      daemon = await startDaemon({ layout, env, keys: [owner] })
+    }
+  })
+
   it('stores what the page submits, encrypted to the tier, without the daemon seeing plaintext', async () => {
     const { token } = await grant('default', { tiers: ['member'], label: 'session:p' })
     const access = new LiveAccess(layout.agentSocket, token)

@@ -100,6 +100,8 @@ export class PromptRequests {
   }
 
   #prompt(): Promise<PromptServer> {
+    // A listener started after stop() would outlive it, and so would a wait on its prompt.
+    if (this.#stopped) return Promise.reject(new TypeVaultError('unavailable', 'the typevault daemon is stopping'))
     this.#server ??= startPromptServer(this.#options).catch((error: unknown) => {
       this.#server = undefined
       throw error

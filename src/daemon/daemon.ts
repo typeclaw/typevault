@@ -286,13 +286,13 @@ async function serve(
         // An attachment still starting would otherwise leave its worktree unlocked after this stop.
         await Promise.allSettled(attaching)
         await Promise.all([ownerChanges, refresh])
+        // Ends the prompts before the servers: a grant's `/v1/request/wait` runs until its prompt ends, and a server
+        // stops only once its requests have.
+        await context.requests.stop()
         await Promise.all(servers.map((server) => server.stop(true)))
         // The claim was cleared and someone else's daemon now owns the grants, session and run files. Saving this
         // daemon's stale grant store or removing those files would undo its successor's, so only local resources go.
-        if (!claim.owns()) {
-          await context.requests.stop()
-          return
-        }
+        if (!claim.owns()) return
         // Worktrees share this session, so they lock with it.
         for (const worktree of worktrees.values()) await stopWorktree(worktree)
         if (session !== undefined) {
@@ -300,7 +300,6 @@ async function serve(
           if (existsSync(layout.sessionFile)) rmSync(layout.sessionFile)
         }
 
-        await context.requests.stop()
         for (const file of [
           layout.agentSocket,
           ...ceilings.map((c) => layout.adminSocket(c.name)),

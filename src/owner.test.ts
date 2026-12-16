@@ -24,10 +24,11 @@ import { z } from 'zod'
 import { anchorAudit, appendAudit, verifyAudit } from './audit/log'
 import { BUN_WITHOUT_KEY_STORE } from './cli/no-key-store.harness'
 import { Admin } from './core/admin'
-import { decodeSecretKey } from './core/crypto'
+import { decodeSecretKey, seal } from './core/crypto'
+import { utf8 } from './core/encoding'
 import { claimDaemon } from './core/holder'
 import { localLayout } from './core/layout'
-import { holdLock, isLockHeld } from './core/lock'
+import { holdLock, isLockHeld, withLock } from './core/lock'
 import { Vault } from './core/vault'
 import { callDaemon } from './daemon/client'
 import { startDaemon } from './daemon/daemon'
@@ -272,6 +273,82 @@ describe('daemons', () => {
     }
     expect(readdirSync(runDir)).toEqual([])
   }, 20_000)
+
+  // Windows has no catchable SIGTERM.
+  it.skipIf(process.platform === 'win32')(
+    'answers a page being stored even when told to stop twice meanwhile',
+    async () => {
+      // given a CLI daemon with one request's page submitted, its store held back by a reader, and one unsubmitted
+      const runDir = join(base, 'run')
+      const { key } = await provision()
+      await (await openVault({ dir, stateDir, runDir, key })).tiers.add('member')
+      const daemon = Bun.spawn([...BUN_WITHOUT_KEY_STORE, CLI, 'daemon', 'run'], {
+        cwd: agent,
+        env: {
+          PATH: process.env['PATH'] ?? '',
+          HOME: join(base, 'home'),
+          TYPEVAULT_KEY: key,
+          TYPEVAULT_STATE_DIR: stateDir,
+          TYPEVAULT_RUN_DIR: runDir,
+        },
+        stdout: 'ignore',
+        stderr: 'pipe',
+      })
+      const layout = localLayout(dir, { TYPEVAULT_STATE_DIR: stateDir, TYPEVAULT_RUN_DIR: runDir })
+      const { promise: released, resolve: release } = Promise.withResolvers<void>()
+      try {
+        await untilLine(daemon.stderr, 'typevault daemon ready')
+        const grant = await createAdmin({ dir, stateDir, runDir, env: {} }).grant({
+          tiers: ['member'],
+          label: 'session:1',
+        })
+        const access = new LiveAccess(join(runDir, 'agent.sock'), grant)
+        const Opened = z.object({ url: z.string() })
+        const submitted = await access.call('/v1/request', { name: 'openai', reason: 'test' }, Opened)
+        const unsubmitted = await access.call('/v1/request', { name: 'resend', reason: 'test' }, Opened)
+        const vault = await Vault.open(layout, [decodeSecretKey(key)], {})
+        const recipients = [vault.state.tiers['member']?.recipient ?? '', vault.state.owner.recipient]
+        const now = new Date().toISOString()
+        const fields = { key: { type: 'secret', value: 'sk-test-stop' } }
+        const payload = { v: 1, name: 'openai', fields, tags: [], created: now, rotated: now }
+        const body = new Uint8Array(await seal(recipients, utf8(JSON.stringify(payload))))
+        const { promise: held, resolve: hold } = Promise.withResolvers<void>()
+        const reading = withLock(layout.lockFile, 'shared', async () => {
+          hold()
+          await released
+        })
+        await held
+        const posting = fetch(submitted.url, {
+          method: 'POST',
+          body,
+          headers: { 'content-type': 'application/octet-stream' },
+        })
+        // A malformed post is refused as such (415) until the page is submitted, then as spent (410).
+        const probe = async () =>
+          (await fetch(submitted.url, { method: 'POST', body: 'x', headers: { 'content-type': 'text/plain' } })).status
+        while ((await probe()) !== 410) await Bun.sleep(10)
+
+        // when it is told to stop, starts stopping (the unsubmitted page is gone), and is told to stop again
+        daemon.kill('SIGTERM')
+        while ((await fetch(unsubmitted.url)).status !== 410) await Bun.sleep(10)
+        daemon.kill('SIGTERM')
+        release()
+        await reading
+
+        // then the submitted page hears its value was kept, and the daemon finishes its cleanup
+        expect((await posting).status).toBe(204)
+        expect(await daemon.exited).toBe(0)
+      } finally {
+        release()
+        if (daemon.exitCode === null && daemon.signalCode === null) {
+          await stopDaemon(layout)
+          await daemon.exited
+        }
+      }
+      expect(readdirSync(runDir)).toEqual([])
+    },
+    20_000,
+  )
 })
 
 describe('claims on a state directory', () => {

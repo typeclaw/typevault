@@ -213,7 +213,13 @@ export async function startPromptServer(
     },
     async stop() {
       stopped = true
-      for (const [token, entry] of pending) expire(token, entry)
+      // A submitted page is answered first: its value may already be stored, and its human must hear so.
+      const answering: Promise<void>[] = []
+      for (const [token, entry] of pending) {
+        if (entry.submitted) answering.push(entry.responded)
+        else expire(token, entry)
+      }
+      await Promise.all(answering)
       gone.clear()
       await server.stop(true)
     },
