@@ -98,8 +98,9 @@ export const daemon = defineCommand({
         })
         note(`typevault daemon ready (admin sockets: ${running.ceilings.map((c) => c.name).join(', ') || 'none'})`)
         const { promise, resolve } = Promise.withResolvers<void>()
-        process.once('SIGINT', resolve)
-        process.once('SIGTERM', resolve)
+        // Kept through cleanup: a second stop while submitted pages are answered must not kill the process.
+        process.on('SIGINT', resolve)
+        process.on('SIGTERM', resolve)
         void running.stopRequested.then(resolve)
         const cancelExpiry = ttlMs === undefined ? undefined : expireAfter(ttlMs, resolve)
         await promise
